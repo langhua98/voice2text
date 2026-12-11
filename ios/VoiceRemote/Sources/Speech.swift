@@ -31,6 +31,16 @@ final class Speech: ObservableObject {
 
     var onDeviceSupported: Bool { recognizer?.supportsOnDeviceRecognition ?? false }
 
+    init() {
+        // 来电话、闹钟、别的 App 抢了麦克风：先停下，已经说的字照样发出去
+        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
+                                               object: nil, queue: .main) { [weak self] n in
+            guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            self?.stop()
+        }
+    }
+
     func toggle() { running ? stop() : start() }
 
     func start() {
@@ -58,8 +68,13 @@ final class Speech: ObservableObject {
             try s.setCategory(.record, mode: .measurement, options: .duckOthers)
             try s.setActive(true, options: .notifyOthersOnDeactivation)
             let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                error = "麦克风现在用不了，可能被别的 App 占着"
+                return
+            }
             input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { [weak self] buf, _ in
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
                 self?.request?.append(buf)
             }
             engine.prepare()
