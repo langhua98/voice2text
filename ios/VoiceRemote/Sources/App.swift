@@ -19,6 +19,8 @@ struct ContentView: View {
     @StateObject private var speech = Speech()
     @AppStorage("realtime") private var realtime = true
     @AppStorage("onDevice") private var onDevice = true
+    @AppStorage("silence") private var silence = 1.0     // 停顿多少秒算一句话说完
+    @State private var showSettings = false
     @State private var history: [Line] = ContentView.loadHistory()
     @State private var showScanner = false
     @State private var confirmDisconnect = false
@@ -42,24 +44,15 @@ struct ContentView: View {
             .toolbar {
                 if link.isConnected {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Menu {
-                            Button { copy(history.map(\.text).joined(separator: "\n"), "已复制全部记录") } label: {
-                                Label("复制全部记录", systemImage: "doc.on.doc")
-                            }
-                            .disabled(history.isEmpty)
-                            Button(role: .destructive) { clearHistory() } label: {
-                                Label("清空记录", systemImage: "trash")
-                            }
-                            .disabled(history.isEmpty)
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                        }
+                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
+                            .accessibilityLabel("设置")
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button("断开") { confirmDisconnect = true }
                     }
                 }
             }
+            .sheet(isPresented: $showSettings) { settingsView }
             .confirmationDialog("断开后要重新扫码才能连上", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button("断开", role: .destructive) { speech.stop(); link.disconnect() }
                 Button("取消", role: .cancel) {}
@@ -91,11 +84,13 @@ struct ContentView: View {
             if !ok { speech.stop(); inputFocused = false }
         }
         .onChange(of: onDevice) { v in speech.preferOnDevice = v }
+        .onChange(of: silence) { v in speech.silence = v }
         .onChange(of: history) { h in ContentView.saveHistory(h) }
     }
 
     private func setup() {
         speech.preferOnDevice = onDevice
+        speech.silence = silence
         speech.onPartial = { t in
             if UserDefaults.standard.object(forKey: "realtime") as? Bool ?? true { link.partial(t) }
         }
@@ -190,39 +185,88 @@ struct ContentView: View {
 
             // 打字的时候把下面的按钮收起来，给键盘和记录腾地方
             if !inputFocused {
-                HStack {
-                    Toggle("实时上屏", isOn: $realtime)
-                    if speech.onDeviceSupported {
-                        Toggle("离线识别", isOn: $onDevice)
-                    }
-                }
-                .font(.footnote)
-                .padding(.horizontal)
-
-                HStack(spacing: 10) {
-                    keyButton("撤销上句", "arrow.uturn.backward") { undo() }
+                HStack(spacing: 8) {
+                    keyButton("撤销", "arrow.uturn.backward") { undo() }
                     keyButton("退格", "delete.left") { pressKey("backspace") }
                     keyButton("空格", "space") { pressKey("space") }
                     keyButton("回车", "return") { pressKey("enter") }
+                    keyButton("截屏", "camera.viewfinder") { pressKey("screenshot") }
                 }
                 .padding(.horizontal)
-                .padding(.top, 8)
 
                 Button {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     speech.toggle()
                 } label: {
                     Image(systemName: speech.running ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 34, weight: .semibold))
+                        .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 88, height: 88)
+                        .frame(width: 76, height: 76)
                         .background(Circle().fill(speech.running ? Color.red : Color.indigo))
                         .shadow(color: (speech.running ? Color.red : Color.indigo).opacity(0.4), radius: 10, y: 4)
                 }
                 .accessibilityLabel(speech.running ? "停止说话" : "开始说话")
-                .padding(.vertical, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 10)
             }
         }
+    }
+
+    // MARK: 设置
+    private var settingsView: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("实时上屏", isOn: $realtime)
+                } footer: {
+                    Text("开：边说边在电脑上出字，会随识别结果改动。关：一句话说完才打到电脑上。")
+                }
+                Section {
+                    Toggle("离线识别", isOn: $onDevice)
+                        .disabled(!speech.onDeviceSupported)
+                } footer: {
+                    Text(speech.onDeviceSupported
+                         ? "在手机上识别，不用联网、更快、没有次数限制；关掉用苹果服务器识别，可能更准。"
+                         : "这台手机不支持中文离线识别，会用苹果服务器识别（要联网）。")
+                }
+                Section {
+                    Picker("停顿多久算一句", selection: $silence) {
+                        Text("0.6 秒").tag(0.6)
+                        Text("1 秒").tag(1.0)
+                        Text("1.5 秒").tag(1.5)
+                        Text("2 秒").tag(2.0)
+                    }
+                } footer: {
+                    Text("说话中间停顿超过这个时间，就把这句话定下来，接着听下一句。")
+                }
+                Section("记录") {
+                    Button {
+                        showSettings = false   // 关掉设置页才看得到「已复制」提示
+                        copy(history.map(\.text).joined(separator: "\n"), "已复制全部记录")
+                    } label: {
+                        Label("复制全部记录", systemImage: "doc.on.doc")
+                    }
+                    .disabled(history.isEmpty)
+                    Button(role: .destructive) { clearHistory() } label: {
+                        Label("清空记录", systemImage: "trash")
+                    }
+                    .disabled(history.isEmpty)
+                }
+                Section {
+                    Text("截屏键按的是电脑上的 Win+Shift+S（框选截图），需要电脑端支持。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showSettings = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private var placeholder: String {
@@ -359,11 +403,11 @@ struct ContentView: View {
 
     private func keyButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon)
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 17))
                 Text(title).font(.caption2)
             }
-            .frame(maxWidth: .infinity, minHeight: 50)
+            .frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(.bordered)
     }
