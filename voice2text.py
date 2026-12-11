@@ -332,7 +332,11 @@ def main():
         width=w, height=h, x=sw - w - 28, y=max(0, (sh - h) // 2 - 20),
         min_size=(340, 520), background_color="#f4f5f7", text_select=True)
     core.window.events.closed += lambda: os._exit(0)
-    webview.start(core.run_background)
+    icon = os.path.join(base_dir(), "icon.ico")  # 窗口标题栏和任务栏的图标
+    try:
+        webview.start(core.run_background, icon=icon if os.path.isfile(icon) else None)
+    except TypeError:  # 老版本 pywebview 没有 icon 参数，就用 exe 自带的图标
+        webview.start(core.run_background)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-from PyInstaller.utils.hooks import collect_dynamic_libs, collect_submodules
+from PyInstaller.utils.hooks import collect_dynamic_libs
 
 binaries = []
 binaries += collect_dynamic_libs('sherpa_onnx')
@@ -10,8 +10,8 @@ a = Analysis(
     ['voice2text.py'],
     pathex=[],
     binaries=binaries,
-    datas=[('models', 'models'), ('ui.html', '.')],
-    hiddenimports=collect_submodules('zeroconf'),
+    datas=[('models', 'models'), ('ui.html', '.'), ('icon.ico', '.')],
+    hiddenimports=['segno'],  # 生成手机扫的二维码
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

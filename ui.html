@@ -273,7 +273,8 @@ const app = {
     const live = $('liveText');
     const panel = $('phonePanel');
     if (kind === 'info' || kind === 'listening') {
-      $('phoneQr').innerHTML = d.qr || '';
+      $('phoneQr').innerHTML = d.qr ||
+        '<div class="tip">二维码没生成出来：请先运行 <b>pip install segno</b>，再重新打包</div>';
       $('phoneIp').textContent = d.ips.length
         ? '电脑 ' + d.ips.join('，') + ' · 端口 ' + d.port + ' · 配对码 ' + d.code
         : '电脑没有连上网络';

@@ -6,9 +6,10 @@
     P <文字>                  这句话目前识别到的全部文字（会不断变化）
     F <文字>                  这句话说完了，最终文字
     X                         撤掉这句话已经打上去的字
-    K enter|backspace|space|tab
+    K enter|backspace|space|tab|screenshot   （screenshot = Win+Shift+S 框选截图）
     D <n>                     连按 n 次退格（手机上"撤销上一句"用）
     PING                     电脑回 PONG
+手机通过扫电脑窗口里的二维码（v2t://connect?h=IP,IP&p=端口&c=配对码&n=电脑名）拿到连接信息。
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -17,16 +18,18 @@ import os
 import random
 import socket
 import threading
+import time
 import urllib.parse
 
 PORT = 47890
-SERVICE_TYPE = "_voice2text._tcp.local."
 
 # ---------- 往当前窗口打字 ----------
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 VK = {"enter": 0x0D, "backspace": 0x08, "space": 0x20, "tab": 0x09}
+# 组合键：依次按下，再倒序松开。screenshot = Win+Shift+S（Windows 自带框选截图）
+COMBO = {"screenshot": [0x5B, 0x10, 0x53]}
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -65,6 +68,13 @@ def _key(vk=0, scan=0, flags=0):
 
 def _vk_press(vk):
     return [_key(vk=vk), _key(vk=vk, flags=KEYEVENTF_KEYUP)]
+
+
+def _combo_press(vks):
+    ext = 0x0001  # KEYEVENTF_EXTENDEDKEY：Win 键是扩展键
+    down = [_key(vk=v, flags=ext if v == 0x5B else 0) for v in vks]
+    up = [_key(vk=v, flags=(ext if v == 0x5B else 0) | KEYEVENTF_KEYUP) for v in reversed(vks)]
+    return down + up
 
 
 def _char_press(ch):
@@ -125,6 +135,8 @@ class Typer:
             self.typed = ""  # 按了别的键，这句话就算结束了
             if name in VK:
                 send_inputs(_vk_press(VK[name]))
+            elif name in COMBO:
+                send_inputs(_combo_press(COMBO[name]))
 
     def backspace(self, n):
         with self.lock:
@@ -206,7 +218,6 @@ class PhoneBridge:
         self.typer = Typer()
         self.client = None
         self.client_name = ""
-        self.zc = None
         self.lock = threading.Lock()
 
     def info(self):
@@ -218,23 +229,17 @@ class PhoneBridge:
 
     def start(self):
         threading.Thread(target=self._serve, daemon=True).start()
-        threading.Thread(target=self._advertise, daemon=True).start()
+        threading.Thread(target=self._watch_ips, daemon=True).start()
 
-    def _advertise(self):
-        # 用 Bonjour 广播自己，iPhone 打开 App 就能自动看到这台电脑
-        try:
-            from zeroconf import IPVersion, ServiceInfo, Zeroconf
+    def _watch_ips(self):
+        # 换了 WiFi、IP 变了：二维码跟着更新，手机重新扫就能连
+        last = lan_ips()
+        while True:
+            time.sleep(5)
             ips = lan_ips()
-            host = socket.gethostname()
-            info = ServiceInfo(
-                SERVICE_TYPE, f"{host}.{SERVICE_TYPE}",
-                addresses=[socket.inet_aton(ip) for ip in ips], port=PORT,
-                # 主机名可能是中文，局域网域名只用英文数字
-                properties={"v": "1"}, server="v2t-%s.local." % host.encode("utf-8").hex()[:16])
-            self.zc = Zeroconf(ip_version=IPVersion.V4Only)
-            self.zc.register_service(info, allow_name_change=True)
-        except Exception as e:
-            self.on_event("error", "自动发现没开起来，手机上手动输入电脑 IP 也能用（%s）" % e)
+            if ips != last:
+                last = ips
+                self.on_event("info", self.info())
 
     def _serve(self):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -261,6 +266,7 @@ class PhoneBridge:
             if len(parts) < 2 or parts[0] != "HELLO":
                 return
             if parts[1] != self.code:
+                time.sleep(1)  # 拖慢一个个试配对码
                 conn.sendall("ERR 配对码不对\n".encode("utf-8"))
                 return
             name = _unescape(parts[2]) if len(parts) > 2 else "iPhone"
