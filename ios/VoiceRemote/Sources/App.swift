@@ -12,11 +12,18 @@ struct VoiceRemoteApp: App {
 struct Line: Identifiable, Codable, Equatable {
     var id = UUID()
     var text: String
+    var sid: Int? = nil        // 电脑识别时电脑给的编号，AI 纠错按它替换
+    var fixed: Bool? = nil     // 被 AI 纠错过
 }
 
 struct ContentView: View {
     @StateObject private var link = Link()
-    @StateObject private var speech = Speech()
+    @StateObject private var speech = Speech()          // 手机识别（苹果语音识别，备用）
+    @StateObject private var recorder = Recorder()      // 电脑识别：只收音发给电脑
+    @AppStorage("engine") private var engine = "pc"     // pc = 电脑识别（默认）；phone = 手机识别
+    @State private var pcCurrent = ""                   // 电脑识别时正在说的这句（S P）
+    @State private var serverError: String?             // 电脑发来的出错提示（S E）
+    @State private var flashIDs: Set<UUID> = []         // 刚被 AI 纠错的句子，短暂高亮
     @AppStorage("realtime") private var realtime = true
     @AppStorage("onDevice") private var onDevice = true
     @AppStorage("silence") private var silence = 1.0     // 停顿多少秒算一句话说完
@@ -54,7 +61,7 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showSettings) { settingsView }
             .confirmationDialog("断开后要重新扫码才能连上", isPresented: $confirmDisconnect, titleVisibility: .visible) {
-                Button("断开", role: .destructive) { speech.stop(); link.disconnect() }
+                Button("断开", role: .destructive) { stopMic(); link.disconnect() }
                 Button("取消", role: .cancel) {}
             }
         }
@@ -72,19 +79,20 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.2), value: toast)
         .onAppear(perform: setup)
         .onOpenURL { url in   // 用系统相机扫码打开 App
-            speech.stop()
+            stopMic()
             showScanner = false
             link.connect(url: url)
         }
         .onChange(of: phase) { p in
             if p == .active { link.resume() }
-            if p == .background { speech.stop() }   // 进后台苹果不让继续录音
+            if p == .background { stopMic() }   // 进后台苹果不让继续录音
         }
         .onChange(of: link.isConnected) { ok in
-            if !ok { speech.stop(); inputFocused = false }
+            if !ok { stopMic(); pcCurrent = ""; inputFocused = false }
         }
         .onChange(of: onDevice) { v in speech.preferOnDevice = v }
         .onChange(of: silence) { v in speech.silence = v }
+        .onChange(of: engine) { _ in stopMic(); pcCurrent = ""; serverError = nil }
         .onChange(of: history) { h in ContentView.saveHistory(h) }
     }
 
@@ -99,6 +107,11 @@ struct ContentView: View {
             history.append(Line(text: t))
             tailIntact = true
         }
+        // 电脑识别：声音发给电脑，电脑回识别结果
+        recorder.onStart = { serverError = nil; link.audioStart() }
+        recorder.onChunk = { pcm in link.audio(pcm) }
+        recorder.onStop = { link.audioStop() }
+        link.onMessage = { m in handleServer(m) }
         link.autoConnect()   // 上次扫过码的，直接连
     }
 
@@ -159,23 +172,23 @@ struct ContentView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(history) { line in historyRow(line) }
-                        Text(speech.current.isEmpty ? (speech.running ? "在听，说吧…" : placeholder) : speech.current)
+                        Text(currentText.isEmpty ? (micRunning ? "在听，说吧…" : placeholder) : currentText)
                             .font(.title3.weight(.semibold))
-                            .foregroundStyle(speech.current.isEmpty ? HierarchicalShapeStyle.tertiary : .primary)
+                            .foregroundStyle(currentText.isEmpty ? HierarchicalShapeStyle.tertiary : .primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .id("now")
                     }
                     .padding()
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: speech.current) { _ in proxy.scrollTo("now", anchor: .bottom) }
+                .onChange(of: currentText) { _ in proxy.scrollTo("now", anchor: .bottom) }
                 .onChange(of: history.count) { _ in withAnimation { proxy.scrollTo("now", anchor: .bottom) } }
                 .onChange(of: inputFocused) { f in
                     if f { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("now", anchor: .bottom) } }
                 }
             }
 
-            if let e = speech.error {
+            if let e = micError {
                 Text(e).font(.footnote).foregroundStyle(.red).padding(.horizontal)
             }
 
@@ -196,16 +209,16 @@ struct ContentView: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    speech.toggle()
+                    toggleMic()
                 } label: {
-                    Image(systemName: speech.running ? "stop.fill" : "mic.fill")
+                    Image(systemName: micRunning ? "stop.fill" : "mic.fill")
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 76, height: 76)
-                        .background(Circle().fill(speech.running ? Color.red : Color.indigo))
-                        .shadow(color: (speech.running ? Color.red : Color.indigo).opacity(0.4), radius: 10, y: 4)
+                        .background(Circle().fill(micRunning ? Color.red : Color.indigo))
+                        .shadow(color: (micRunning ? Color.red : Color.indigo).opacity(0.4), radius: 10, y: 4)
                 }
-                .accessibilityLabel(speech.running ? "停止说话" : "开始说话")
+                .accessibilityLabel(micRunning ? "停止说话" : "开始说话")
                 .padding(.top, 14)
                 .padding(.bottom, 10)
             }
@@ -216,6 +229,20 @@ struct ContentView: View {
     private var settingsView: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("识别方式", selection: $engine) {
+                        Text("电脑识别").tag("pc")
+                        Text("手机识别").tag("phone")
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("识别方式")
+                } footer: {
+                    Text(usePC
+                         ? "推荐。手机只负责收音，电脑识别并用 AI 纠错，字总是实时打到电脑上。"
+                         : "备用。用苹果的语音识别，在手机上出字再发给电脑，没有 AI 纠错。")
+                }
+                if !usePC {
                 Section {
                     Toggle("实时上屏", isOn: $realtime)
                 } footer: {
@@ -238,6 +265,7 @@ struct ContentView: View {
                     }
                 } footer: {
                     Text("说话中间停顿超过这个时间，就把这句话定下来，接着听下一句。")
+                }
                 }
                 Section("记录") {
                     Button {
@@ -277,8 +305,12 @@ struct ContentView: View {
     private func historyRow(_ line: Line) -> some View {
         let isLast = line.id == history.last?.id
         let editing = line.id == editingID
-        return Text(line.text)
-            .foregroundStyle(editing ? Color.accentColor : .secondary)
+        let flashing = flashIDs.contains(line.id)
+        return (Text(line.text) + Text(line.fixed == true ? " ✦" : "").font(.caption).foregroundColor(.orange))
+            .foregroundStyle(editing ? Color.accentColor : flashing ? Color.orange : .secondary)
+            .padding(.vertical, flashing ? 2 : 0)
+            .background(flashing ? Color.orange.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+            .animation(.easeInOut(duration: 0.3), value: flashing)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture {
@@ -323,7 +355,7 @@ struct ContentView: View {
                             submitDraft()
                         }
                     }
-                    .onChange(of: inputFocused) { f in if f { speech.stop() } }   // 打字时先停掉录音
+                    .onChange(of: inputFocused) { f in if f { stopMic() } }   // 打字时先停掉录音
 
                 if inputFocused || !draft.isEmpty {
                     Button(action: submitDraft) {
@@ -339,7 +371,7 @@ struct ContentView: View {
     private var canReplace: Bool { editingID != nil && editingID == history.last?.id && tailIntact }
 
     private func beginEdit(_ line: Line) {
-        speech.stop()
+        stopMic()
         editingID = line.id
         draft = line.text
         inputFocused = true
@@ -364,6 +396,7 @@ struct ContentView: View {
             rest.append(contentsOf: new[n...])
             if !rest.isEmpty { link.final(String(rest)) }
             history[i].text = text
+            history[i].sid = nil      // 自己改过了，之后电脑的纠错不再覆盖它
             showToast("已改好")
         } else {
             sendText(text)
@@ -412,10 +445,57 @@ struct ContentView: View {
         .buttonStyle(.bordered)
     }
 
+    // MARK: 两种识别方式
+    private var usePC: Bool { engine != "phone" }
+    private var micRunning: Bool { usePC ? recorder.running : speech.running }
+    private var currentText: String { usePC ? pcCurrent : speech.current }
+    private var micError: String? { usePC ? (recorder.error ?? serverError) : speech.error }
+
+    private func toggleMic() {
+        if usePC { recorder.toggle() } else { speech.toggle() }
+    }
+
+    private func stopMic() {
+        recorder.stop()
+        speech.stop()
+    }
+
+    /// 电脑识别的结果
+    private func handleServer(_ m: Link.ServerMessage) {
+        switch m {
+        case .partial(let t):
+            pcCurrent = t
+            serverError = nil
+        case .final(let id, let t):
+            pcCurrent = ""
+            serverError = nil
+            if !t.isEmpty {
+                history.append(Line(text: t, sid: id))
+                tailIntact = true
+            }
+        case .corrected(let id, let t):
+            guard let i = history.lastIndex(where: { $0.sid == id }), history[i].text != t else { return }
+            let old = history[i].text
+            history[i].text = t
+            history[i].fixed = true
+            let uid = history[i].id
+            if editingID == uid && draft == old { draft = t }   // 正在改这句但还没动：换成纠错后的
+            flashIDs.insert(uid)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { flashIDs.remove(uid) }
+        case .error(let e):
+            serverError = e
+            recorder.stop()
+        }
+    }
+
     /// 正在说的那句没说完：整句撤掉；否则删掉上一句打出去的字
     private func undo() {
-        if !speech.current.isEmpty {
-            speech.dropSentence()
+        if !currentText.isEmpty {
+            if usePC {
+                pcCurrent = ""            // 电脑丢掉这句并删掉已打的字
+            } else {
+                speech.dropSentence()
+            }
             link.cancelSentence()
         } else if let last = history.popLast() {
             link.backspace(last.text.unicodeScalars.count)

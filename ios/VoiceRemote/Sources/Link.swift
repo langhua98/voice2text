@@ -41,6 +41,17 @@ final class Link: ObservableObject {
         }
     }
 
+    /// 电脑识别时，电脑发回来的消息
+    enum ServerMessage {
+        case partial(String)              // S P：正在说的这句
+        case final(Int, String)           // S F：这句说完了（已打到电脑上）
+        case corrected(Int, String)       // S C：AI 纠错后的这句（电脑上已替换）
+        case error(String)                // S E：出错提示
+    }
+
+    /// 收到电脑识别的消息（主线程）
+    var onMessage: (ServerMessage) -> Void = { _ in }
+
     static let defaultPort: UInt16 = 47890
     static let unreachable = "连不上电脑，确认手机和电脑在同一个 WiFi"
 
@@ -219,7 +230,9 @@ final class Link: ObservableObject {
             let line = String(decoding: buffer[buffer.startIndex..<i], as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             buffer.removeSubrange(buffer.startIndex...i)
-            if line.hasPrefix("OK") {
+            if line.hasPrefix("S ") {
+                handleServer(line)
+            } else if line.hasPrefix("OK") {
                 attemptTimeout?.cancel()
                 attemptTimeout = nil
                 // 连上的这个 IP 放到最前面，下次先试它
@@ -248,7 +261,34 @@ final class Link: ObservableObject {
         }
     }
 
+    /// 解析 S P/F/C/E
+    private func handleServer(_ line: String) {
+        let body = line.dropFirst(2)
+        guard let kind = body.first else { return }
+        let rest = body.dropFirst().drop(while: { $0 == " " })
+        switch kind {
+        case "P":
+            onMessage(.partial(Link.unescape(String(rest))))
+        case "E":
+            onMessage(.error(Link.unescape(String(rest))))
+        case "F", "C":
+            let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let first = parts.first, let id = Int(first) else { return }
+            let text = parts.count > 1 ? Link.unescape(String(parts[1])) : ""
+            onMessage(kind == "F" ? .final(id, text) : .corrected(id, text))
+        default:
+            break
+        }
+    }
+
     // MARK: 发命令
+    /// 电脑识别：开始发声音
+    func audioStart() { send("AUDIO START 16000") }
+    /// 一段 16kHz 单声道 Int16 小端 PCM
+    func audio(_ pcm: Data) { send("A " + pcm.base64EncodedString()) }
+    /// 不说了，电脑把最后一句收尾
+    func audioStop() { send("AUDIO STOP") }
+
     /// 识别中的整句（会不断变化）
     func partial(_ text: String) { send("P " + Link.escape(text)) }
     /// 这句话说完了
@@ -267,6 +307,20 @@ final class Link: ObservableObject {
 
     private func write(_ line: String) {
         conn?.send(content: (line + "\n").data(using: .utf8), completion: .contentProcessed { _ in })
+    }
+
+    /// 和电脑端 _unescape 一样：\\n 是换行，\\x 是 x
+    static func unescape(_ s: String) -> String {
+        var out = ""
+        var it = s.makeIterator()
+        while let c = it.next() {
+            if c == "\\" {
+                if let n = it.next() { out.append(n == "n" ? "\n" : n) } else { out.append(c) }
+            } else {
+                out.append(c)
+            }
+        }
+        return out
     }
 
     static func escape(_ s: String) -> String {
