@@ -199,26 +199,32 @@ struct ContentView: View {
             // 打字的时候把下面的按钮收起来，给键盘和记录腾地方
             if !inputFocused {
                 HStack(spacing: 8) {
-                    keyButton("撤销", "arrow.uturn.backward") { undo() }
-                    keyButton("退格", "delete.left") { pressKey("backspace") }
+                    keyButton("复制", "doc.on.doc") { pressKey("copy") }
+                    keyButton("粘贴", "doc.on.clipboard") { pressKey("paste") }
                     keyButton("空格", "space") { pressKey("space") }
-                    keyButton("回车", "return") { pressKey("enter") }
-                    keyButton("截屏", "camera.viewfinder") { pressKey("screenshot") }
                 }
                 .padding(.horizontal)
 
-                Button {
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    toggleMic()
-                } label: {
-                    Image(systemName: micRunning ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 76, height: 76)
-                        .background(Circle().fill(micRunning ? Color.red : Color.indigo))
-                        .shadow(color: (micRunning ? Color.red : Color.indigo).opacity(0.4), radius: 10, y: 4)
+                // 截屏 · 话筒 · 撤销
+                HStack {
+                    roundButton("截屏", "camera.viewfinder") { pressKey("screenshot") }
+                    Spacer()
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        toggleMic()
+                    } label: {
+                        Image(systemName: micRunning ? "stop.fill" : "mic.fill")
+                            .font(.system(size: 30, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 76, height: 76)
+                            .background(Circle().fill(micRunning ? Color.red : Color.indigo))
+                            .shadow(color: (micRunning ? Color.red : Color.indigo).opacity(0.4), radius: 10, y: 4)
+                    }
+                    .accessibilityLabel(micRunning ? "停止说话" : "开始说话")
+                    Spacer()
+                    roundButton("撤销", "arrow.uturn.backward") { undo() }
                 }
-                .accessibilityLabel(micRunning ? "停止说话" : "开始说话")
+                .padding(.horizontal, 32)
                 .padding(.top, 14)
                 .padding(.bottom, 10)
             }
@@ -281,7 +287,7 @@ struct ContentView: View {
                     .disabled(history.isEmpty)
                 }
                 Section {
-                    Text("截屏键按的是电脑上的 Win+Shift+S（框选截图），需要电脑端支持。")
+                    Text("复制、粘贴按的是电脑上的 Ctrl+C、Ctrl+V；截屏按的是 Win+Shift+S（框选截图）。输入框左边是电脑退格，右边没字时是电脑回车、有字时是发送。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -341,6 +347,13 @@ struct ContentView: View {
                 .foregroundStyle(.secondary)
             }
             HStack(alignment: .bottom, spacing: 8) {
+                // 左边：电脑上退格
+                Button { pressKey("backspace") } label: {
+                    Image(systemName: "delete.left.fill").font(.system(size: 22))
+                        .frame(width: 40, height: 40)
+                }
+                .accessibilityLabel("电脑上退格")
+
                 TextField("识别错了点这里用键盘改，也可以直接打字", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($inputFocused)
@@ -357,13 +370,16 @@ struct ContentView: View {
                     }
                     .onChange(of: inputFocused) { f in if f { stopMic() } }   // 打字时先停掉录音
 
-                if inputFocused || !draft.isEmpty {
-                    Button(action: submitDraft) {
-                        Image(systemName: "arrow.up.circle.fill").font(.system(size: 34))
-                    }
-                    .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                    .accessibilityLabel("发送到电脑")
+                // 右边：有字就发送这段字，没字就是电脑上的回车
+                let hasDraft = !draft.trimmingCharacters(in: .whitespaces).isEmpty
+                Button {
+                    if hasDraft { submitDraft() } else { pressKey("enter") }
+                } label: {
+                    Image(systemName: hasDraft ? "arrow.up.circle.fill" : "return")
+                        .font(.system(size: hasDraft ? 34 : 22, weight: .semibold))
+                        .frame(width: 40, height: 40)
                 }
+                .accessibilityLabel(hasDraft ? "发送到电脑" : "电脑上回车")
             }
         }
     }
@@ -432,6 +448,20 @@ struct ContentView: View {
         history.removeAll()
         cancelEdit()
         tailIntact = false
+    }
+
+    /// 话筒两边的小圆按钮
+    private func roundButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 20))
+                    .frame(width: 52, height: 52)
+                    .background(Circle().fill(Color(.secondarySystemBackground)))
+                Text(title).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel(title)
     }
 
     private func keyButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
