@@ -5,6 +5,7 @@ import UIKit
 final class Recorder: ObservableObject {
     @Published var running = false
     @Published var error: String?
+    @Published var level: Double = 0        // 音量 0~1，给话筒按钮的光圈用
 
     /// 开始收音前调用（发 AUDIO START），主线程
     var onStart: () -> Void = {}
@@ -79,6 +80,7 @@ final class Recorder: ObservableObject {
     func stop() {
         guard running else { return }
         running = false
+        level = 0
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
         UIApplication.shared.isIdleTimerDisabled = false
@@ -93,6 +95,17 @@ final class Recorder: ObservableObject {
             }
         }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// 这段声音有多响（0~1，说话一般在 0.2~0.8）
+    private static func rms(_ d: Data) -> Double {
+        let sum: Double = d.withUnsafeBytes { raw in
+            var acc = 0.0
+            for v in raw.bindMemory(to: Int16.self) { let x = Double(v) / 32768; acc += x * x }
+            return acc
+        }
+        let n = Double(max(1, d.count / 2))
+        return min(1, (sum / n).squareRoot() * 8)
     }
 
     /// 录音线程里：转成 16kHz Int16，交给队列去攒
@@ -117,7 +130,11 @@ final class Recorder: ObservableObject {
                 let chunk = self.pending.prefix(Recorder.chunkBytes)
                 self.pending.removeFirst(Recorder.chunkBytes)
                 let d = Data(chunk)
-                DispatchQueue.main.async { self.onChunk(d) }
+                let lv = Recorder.rms(d)
+                DispatchQueue.main.async {
+                    self.level = lv
+                    self.onChunk(d)
+                }
             }
         }
     }

@@ -46,9 +46,21 @@ struct ContentView: View {
             Group {
                 if link.isConnected { talkView } else { connectView }
             }
+            .tint(.indigo)
             .navigationTitle("语音输入到电脑")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if case let .connected(pc) = link.state {
+                    ToolbarItem(placement: .principal) {
+                        VStack(spacing: 1) {
+                            Text("语音输入到电脑").font(.headline)
+                            HStack(spacing: 5) {
+                                Circle().fill(.green).frame(width: 6, height: 6)
+                                Text(pc).font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
                 if link.isConnected {
                     ToolbarItem(placement: .navigationBarLeading) {
                         Button { showSettings = true } label: { Image(systemName: "gearshape") }
@@ -161,24 +173,17 @@ struct ContentView: View {
     // MARK: 说话页
     private var talkView: some View {
         VStack(spacing: 0) {
-            if case let .connected(pc) = link.state {
-                Label("已连接 \(pc) · 文字会打到电脑光标处", systemImage: "checkmark.circle.fill")
-                    .font(.footnote)
-                    .foregroundStyle(.green)
-                    .padding(.vertical, 6)
-            }
-
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                    LazyVStack(alignment: .trailing, spacing: 10) {
+                        if history.isEmpty && currentText.isEmpty && !micRunning {
+                            emptyHint.padding(.top, 80)
+                        }
                         ForEach(history) { line in historyRow(line) }
-                        Text(currentText.isEmpty ? (micRunning ? "在听，说吧…" : placeholder) : currentText)
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(currentText.isEmpty ? HierarchicalShapeStyle.tertiary : .primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .id("now")
+                        liveBubble.id("now")
                     }
-                    .padding()
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: currentText) { _ in proxy.scrollTo("now", anchor: .bottom) }
@@ -186,15 +191,67 @@ struct ContentView: View {
                 .onChange(of: inputFocused) { f in
                     if f { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("now", anchor: .bottom) } }
                 }
+                .onAppear { proxy.scrollTo("now", anchor: .bottom) }
             }
 
             if let e = micError {
-                Text(e).font(.footnote).foregroundStyle(.red).padding(.horizontal)
+                Label(e, systemImage: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.red.opacity(0.12), in: Capsule())
+                    .padding(.bottom, 6)
             }
 
+            controlPanel
+        }
+    }
+
+    /// 还没说过话时的引导
+    private var emptyHint: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "waveform.circle.fill")
+                .font(.system(size: 56))
+                .foregroundStyle(Color.indigo.opacity(0.8))
+            Text("点下面的话筒开始说话")
+                .font(.headline)
+            Text("说的话会实时打到电脑光标处\n点一句可以复制，点最后一句可以改")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// 正在说的这句：彩色气泡；在听但还没出字时显示「在听」
+    @ViewBuilder private var liveBubble: some View {
+        if !currentText.isEmpty || micRunning {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "waveform")
+                    .font(.footnote.weight(.semibold))
+                    .symbolEffectPulse(micRunning)
+                Text(currentText.isEmpty ? "在听，说吧…" : currentText)
+                    .font(.body.weight(.medium))
+            }
+            .foregroundStyle(Color.white.opacity(currentText.isEmpty ? 0.75 : 1))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing),
+                in: BubbleShape())
+            .frame(maxWidth: 320, alignment: .trailing)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .bottomTrailing)))
+        } else {
+            Color.clear.frame(height: 1)
+        }
+    }
+
+    /// 底部操作区：输入框、电脑按键、话筒
+    private var controlPanel: some View {
+        VStack(spacing: 12) {
             inputBar
-                .padding(.horizontal)
-                .padding(.vertical, 8)
 
             // 打字的时候把下面的按钮收起来，给键盘和记录腾地方
             if !inputFocused {
@@ -203,32 +260,30 @@ struct ContentView: View {
                     keyButton("粘贴", "doc.on.clipboard") { pressKey("paste") }
                     keyButton("空格", "space") { pressKey("space") }
                 }
-                .padding(.horizontal)
 
                 // 截屏 · 话筒 · 撤销
                 HStack {
                     roundButton("截屏", "camera.viewfinder") { pressKey("screenshot") }
                     Spacer()
-                    Button {
+                    MicButton(running: micRunning, level: usePC ? recorder.level : 0) {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         toggleMic()
-                    } label: {
-                        Image(systemName: micRunning ? "stop.fill" : "mic.fill")
-                            .font(.system(size: 30, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 76, height: 76)
-                            .background(Circle().fill(micRunning ? Color.red : Color.indigo))
-                            .shadow(color: (micRunning ? Color.red : Color.indigo).opacity(0.4), radius: 10, y: 4)
                     }
-                    .accessibilityLabel(micRunning ? "停止说话" : "开始说话")
                     Spacer()
                     roundButton("撤销", "arrow.uturn.backward") { undo() }
                 }
-                .padding(.horizontal, 32)
-                .padding(.top, 14)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 18)
+                .padding(.bottom, 4)
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.top, 12)
+        .padding(.bottom, 8)
+        .background(
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(alignment: .top) { Divider() }
+                .ignoresSafeArea(edges: .bottom))
     }
 
     // MARK: 设置
@@ -307,31 +362,44 @@ struct ContentView: View {
         history.isEmpty ? "点下面的话筒开始说话" : "点话筒接着说；点上面的字可以复制，点最后一句可以改"
     }
 
-    // MARK: 历史记录：点一下复制（最后一句是改），长按有更多选项
+    // MARK: 历史记录：气泡；点一下复制（最后一句是改），长按有更多选项
     private func historyRow(_ line: Line) -> some View {
         let isLast = line.id == history.last?.id
         let editing = line.id == editingID
         let flashing = flashIDs.contains(line.id)
-        return (Text(line.text) + Text(line.fixed == true ? " ✦" : "").font(.caption).foregroundColor(.orange))
-            .foregroundStyle(editing ? Color.accentColor : flashing ? Color.orange : .secondary)
-            .padding(.vertical, flashing ? 2 : 0)
-            .background(flashing ? Color.orange.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-            .animation(.easeInOut(duration: 0.3), value: flashing)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                if isLast { beginEdit(line) } else { copy(line.text, "已复制") }
-            }
-            .contextMenu {
-                Button { copy(line.text, "已复制") } label: { Label("复制", systemImage: "doc.on.doc") }
-                Button { beginEdit(line) } label: {
-                    Label(isLast && tailIntact ? "修改（电脑上替换这句）" : "修改后重新发送", systemImage: "pencil")
+        let border: Color = editing ? .indigo : flashing ? .orange : .clear
+        return VStack(alignment: .trailing, spacing: 4) {
+            Text(line.text)
+                .font(.body)
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(flashing ? Color.orange.opacity(0.18) : Color(.secondarySystemBackground), in: BubbleShape())
+                .overlay(BubbleShape().stroke(border, lineWidth: 1.5))
+                .contentShape(BubbleShape())
+                .onTapGesture {
+                    if isLast { beginEdit(line) } else { copy(line.text, "已复制") }
                 }
-                Button { sendText(line.text) } label: { Label("再发一次到电脑", systemImage: "arrow.up.circle") }
-                Button(role: .destructive) { history.removeAll { $0.id == line.id } } label: {
-                    Label("从记录里删掉", systemImage: "trash")
+                .contextMenu {
+                    Button { copy(line.text, "已复制") } label: { Label("复制", systemImage: "doc.on.doc") }
+                    Button { beginEdit(line) } label: {
+                        Label(isLast && tailIntact ? "修改（电脑上替换这句）" : "修改后重新发送", systemImage: "pencil")
+                    }
+                    Button { sendText(line.text) } label: { Label("再发一次到电脑", systemImage: "arrow.up.circle") }
+                    Button(role: .destructive) { history.removeAll { $0.id == line.id } } label: {
+                        Label("从记录里删掉", systemImage: "trash")
+                    }
                 }
+            if line.fixed == true {
+                Label("AI 已纠正", systemImage: "sparkles")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .padding(.trailing, 6)
             }
+        }
+        .frame(maxWidth: 320, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .animation(.easeInOut(duration: 0.3), value: flashing)
     }
 
     // MARK: 下方输入框：只有点它的时候才弹系统键盘
@@ -349,18 +417,21 @@ struct ContentView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 // 左边：电脑上退格
                 Button { pressKey("backspace") } label: {
-                    Image(systemName: "delete.left.fill").font(.system(size: 22))
+                    Image(systemName: "delete.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.secondary)
                         .frame(width: 40, height: 40)
+                        .background(Circle().fill(Color(.tertiarySystemFill)))
                 }
                 .accessibilityLabel("电脑上退格")
 
-                TextField("识别错了点这里用键盘改，也可以直接打字", text: $draft, axis: .vertical)
+                TextField("打字，或点上面一句来改", text: $draft, axis: .vertical)
                     .lineLimit(1...5)
                     .focused($inputFocused)
                     .submitLabel(.send)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 20))
                     .onChange(of: draft) { v in
                         // 多行输入框里按「发送」会变成换行：当成发送
                         if v.contains("\n") {
@@ -375,9 +446,11 @@ struct ContentView: View {
                 Button {
                     if hasDraft { submitDraft() } else { pressKey("enter") }
                 } label: {
-                    Image(systemName: hasDraft ? "arrow.up.circle.fill" : "return")
-                        .font(.system(size: hasDraft ? 34 : 22, weight: .semibold))
+                    Image(systemName: hasDraft ? "arrow.up" : "return")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(hasDraft ? Color.white : Color.secondary)
                         .frame(width: 40, height: 40)
+                        .background(Circle().fill(hasDraft ? AnyShapeStyle(Color.indigo) : AnyShapeStyle(Color(.tertiarySystemFill))))
                 }
                 .accessibilityLabel(hasDraft ? "发送到电脑" : "电脑上回车")
             }
@@ -453,26 +526,31 @@ struct ContentView: View {
     /// 话筒两边的小圆按钮
     private func roundButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 20))
-                    .frame(width: 52, height: 52)
-                    .background(Circle().fill(Color(.secondarySystemBackground)))
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .frame(width: 50, height: 50)
+                    .background(Circle().fill(Color(.tertiarySystemFill)))
                 Text(title).font(.caption2).foregroundStyle(.secondary)
             }
         }
+        .buttonStyle(PressScale())
         .accessibilityLabel(title)
     }
 
+    /// 电脑按键：小胶囊
     private func keyButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 17))
-                Text(title).font(.caption2)
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold))
+                Text(title).font(.subheadline.weight(.medium))
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(.primary)
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .background(Capsule().fill(Color(.tertiarySystemFill)))
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(PressScale())
     }
 
     // MARK: 两种识别方式
@@ -545,6 +623,89 @@ struct ContentView: View {
     private static func saveHistory(_ h: [Line]) {
         if let d = try? JSONEncoder().encode(Array(h.suffix(300))) {
             UserDefaults.standard.set(d, forKey: historyKey)
+        }
+    }
+}
+
+// MARK: - 小组件
+
+/// 话筒按钮：渐变圆；说话时外圈随音量跳动（手机识别时用呼吸动画）
+struct MicButton: View {
+    var running: Bool
+    var level: Double
+    var action: () -> Void
+    @State private var breathe = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                if running {
+                    Circle()
+                        .fill(Color.red.opacity(0.18))
+                        .frame(width: 84, height: 84)
+                        .scaleEffect(1 + max(level * 0.45, breathe ? 0.12 : 0.02))
+                        .animation(.easeOut(duration: 0.12), value: level)
+                }
+                Circle()
+                    .fill(LinearGradient(colors: running ? [.red, .pink] : [.indigo, .purple],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 76, height: 76)
+                    .shadow(color: (running ? Color.red : Color.indigo).opacity(0.45), radius: 12, y: 5)
+                Image(systemName: running ? "stop.fill" : "mic.fill")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 96, height: 96)
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel(running ? "停止说话" : "开始说话")
+        .onChange(of: running) { r in
+            breathe = false
+            if r { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { breathe = true } }
+        }
+    }
+}
+
+/// 按下时轻轻缩一下
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// 消息气泡：右下角小一点，像发出去的消息
+struct BubbleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let r = min(18, rect.height / 2), small: CGFloat = 6
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        p.addArc(center: CGPoint(x: rect.maxX - r, y: rect.minY + r), radius: r,
+                 startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - small))
+        p.addArc(center: CGPoint(x: rect.maxX - small, y: rect.maxY - small), radius: small,
+                 startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        p.addArc(center: CGPoint(x: rect.minX + r, y: rect.maxY - r), radius: r,
+                 startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        p.addArc(center: CGPoint(x: rect.minX + r, y: rect.minY + r), radius: r,
+                 startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        p.closeSubpath()
+        return p
+    }
+}
+
+extension View {
+    /// iOS 17 起图标跟着跳；iOS 16 不动
+    @ViewBuilder func symbolEffectPulse(_ on: Bool) -> some View {
+        if #available(iOS 17.0, *), on {
+            self.symbolEffect(.pulse)
+        } else {
+            self
         }
     }
 }
