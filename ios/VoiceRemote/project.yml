@@ -26,4 +26,7 @@ targets:
         NSMicrophoneUsageDescription: 需要麦克风来听你说话，转成文字发到电脑。
         NSSpeechRecognitionUsageDescription: 需要语音识别把你说的话变成文字。
         NSLocalNetworkUsageDescription: 需要访问局域网，找到并连接你的电脑。
-        NSBonjourServices: [_voice2text._tcp]
+        NSCameraUsageDescription: 扫电脑上的二维码来连接。
+        CFBundleURLTypes:
+          - CFBundleURLName: com.voice2text.remote
+            CFBundleURLSchemes: [v2t]

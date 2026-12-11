@@ -2,7 +2,8 @@ import Foundation
 import Network
 import UIKit
 
-/// 和电脑上「语音转文字.exe」的连接：Bonjour 自动发现 + TCP 一行一条命令
+/// 和电脑上「语音转文字.exe」的连接：扫电脑上的二维码拿到 IP/端口/配对码，TCP 一行一条命令
+/// 二维码内容：v2t://connect?h=192.168.1.183,10.0.0.5&p=47890&c=448564&n=电脑名
 final class Link: ObservableObject {
     enum State: Equatable {
         case idle
@@ -11,115 +12,188 @@ final class Link: ObservableObject {
         case failed(String)      // 原因
     }
 
-    static let port: UInt16 = 47890
+    /// 从二维码里解析出来的电脑信息
+    struct Target: Equatable {
+        var hosts: [String]      // 按优先级排好的 IP
+        var port: UInt16
+        var code: String         // 6 位配对码
+        var name: String         // 电脑名，只用来显示
+
+        /// 解析 v2t://connect?h=...&p=...&c=...&n=...，不对就返回 nil
+        init?(url: URL) {
+            guard url.scheme?.lowercased() == "v2t",
+                  let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+            var q: [String: String] = [:]
+            for item in comps.queryItems ?? [] { q[item.name] = item.value ?? "" }
+            let hosts = (q["h"] ?? "").split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            let code = q["c"] ?? ""
+            guard !hosts.isEmpty, code.count == 6, code.allSatisfy(\.isNumber) else { return nil }
+            self.init(hosts: hosts, port: UInt16(q["p"] ?? "") ?? Link.defaultPort, code: code, name: q["n"] ?? "")
+        }
+
+        init(hosts: [String], port: UInt16, code: String, name: String) {
+            self.hosts = hosts
+            self.port = port
+            self.code = code
+            self.name = name
+        }
+    }
+
+    static let defaultPort: UInt16 = 47890
+    static let unreachable = "连不上电脑，确认手机和电脑在同一个 WiFi"
 
     @Published var state: State = .idle
-    @Published var computers: [String] = []   // 局域网里找到的电脑
 
-    private var endpoints: [String: NWEndpoint] = [:]
-    private var browser: NWBrowser?
+    private var target: Target?
+    private var hostIndex = 0          // 正在试 target.hosts 里的第几个
     private var conn: NWConnection?
     private var buffer = Data()
     private var pingTimer: Timer?
-    private var target: (endpoint: NWEndpoint, code: String)?
+    private var attemptTimeout: DispatchWorkItem?
     private var wantConnected = false
 
     var isConnected: Bool { if case .connected = state { return true } else { return false } }
 
-    // MARK: 找电脑
-    func startBrowsing() {
-        guard browser == nil else { return }
-        let b = NWBrowser(for: .bonjour(type: "_voice2text._tcp", domain: nil), using: .tcp)
-        b.browseResultsChangedHandler = { [weak self] results, _ in
-            self?.update(results)
-        }
-        b.start(queue: .main)
-        browser = b
+    // MARK: 保存的电脑信息
+    private enum Key {
+        static let hosts = "hosts", port = "port", code = "code", name = "pcName"
     }
 
-    private func update(_ results: Set<NWBrowser.Result>) {
-        var map: [String: NWEndpoint] = [:]
-        for r in results {
-            if case let .service(name, _, _, _) = r.endpoint { map[name] = r.endpoint }
-        }
-        endpoints = map
-        computers = map.keys.sorted()
-        // 上次连过的电脑出现了，自动连上
+    private func save(_ t: Target) {
         let d = UserDefaults.standard
-        if !wantConnected, d.string(forKey: "lastHost") == nil,
-           let last = d.string(forKey: "lastComputer"), let ep = map[last],
-           let code = d.string(forKey: "code"), code.count == 6 {
-            open(ep, code)
-        }
+        d.set(t.hosts.joined(separator: ","), forKey: Key.hosts)
+        d.set(Int(t.port), forKey: Key.port)
+        d.set(t.code, forKey: Key.code)
+        d.set(t.name, forKey: Key.name)
+    }
+
+    private func clearSaved() {
+        let d = UserDefaults.standard
+        for k in [Key.hosts, Key.port, Key.code, Key.name] { d.removeObject(forKey: k) }
+    }
+
+    private func loadSaved() -> Target? {
+        let d = UserDefaults.standard
+        guard let h = d.string(forKey: Key.hosts), let code = d.string(forKey: Key.code), code.count == 6 else { return nil }
+        let hosts = h.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+        guard !hosts.isEmpty else { return nil }
+        let p = d.integer(forKey: Key.port)
+        let port = (1...65535).contains(p) ? UInt16(p) : Link.defaultPort
+        return Target(hosts: hosts, port: port, code: code, name: d.string(forKey: Key.name) ?? "")
     }
 
     // MARK: 连接
-    func connect(computer: String, code: String) {
-        guard let ep = endpoints[computer] else { return }
-        UserDefaults.standard.set(computer, forKey: "lastComputer")
-        UserDefaults.standard.removeObject(forKey: "lastHost")
-        open(ep, code)
-    }
-
-    func connect(host: String, code: String) {
-        let h = host.trimmingCharacters(in: .whitespaces)
-        guard !h.isEmpty, let port = NWEndpoint.Port(rawValue: Link.port) else { return }
-        UserDefaults.standard.set(h, forKey: "lastHost")
-        open(.hostPort(host: NWEndpoint.Host(h), port: port), code)
-    }
-
-    /// App 启动时：上次是手动填 IP 的，直接连
-    func autoConnect() {
-        let d = UserDefaults.standard
-        if let h = d.string(forKey: "lastHost"), let code = d.string(forKey: "code"), code.count == 6 {
-            connect(host: h, code: code)
+    /// 扫到二维码 / 相机打开 App：解析并连接。不是我们的二维码就返回 false
+    @discardableResult
+    func connect(url: URL) -> Bool {
+        guard let t = Target(url: url) else {
+            state = .failed("这不是电脑上「语音转文字」的二维码")
+            return false
         }
+        save(t)
+        start(t)
+        return true
+    }
+
+    /// App 启动时：上次扫过码的，直接连
+    func autoConnect() {
+        guard !wantConnected, let t = loadSaved() else { return }
+        start(t)
     }
 
     /// 从后台回来：断了就重连
     func resume() {
-        if wantConnected, !isConnected, let t = target { open(t.endpoint, t.code) }
+        if wantConnected, !isConnected, conn == nil, let t = target { start(t) }
     }
 
+    /// 断开并忘掉这台电脑，回到扫码页
     func disconnect() {
         wantConnected = false
-        UserDefaults.standard.removeObject(forKey: "lastComputer")
-        UserDefaults.standard.removeObject(forKey: "lastHost")
+        clearSaved()
         close()
+        target = nil
         state = .idle
     }
 
-    private func open(_ ep: NWEndpoint, _ code: String) {
+    /// 从第一个 IP 开始逐个试
+    private func start(_ t: Target) {
         close()
-        target = (ep, code)
+        target = t
         wantConnected = true
+        hostIndex = 0
         state = .connecting
+        tryHost()
+    }
+
+    private func tryHost() {
+        guard let t = target, hostIndex < t.hosts.count, let port = NWEndpoint.Port(rawValue: t.port) else { return }
+        close()
+        let host = t.hosts[hostIndex]
         let params = NWParameters.tcp
         if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
             tcp.noDelay = true
             tcp.enableKeepalive = true
             tcp.keepaliveIdle = 5
+            tcp.connectionTimeout = 3
         }
-        let c = NWConnection(to: ep, using: params)
+        let c = NWConnection(to: .hostPort(host: NWEndpoint.Host(host), port: port), using: params)
         c.stateUpdateHandler = { [weak self, weak c] st in
             guard let self, let c, c === self.conn else { return }
             switch st {
             case .ready:
-                self.write("HELLO \(code) \(Link.escape(UIDevice.current.name))")
+                self.write("HELLO \(t.code) \(Link.escape(UIDevice.current.name))")
                 self.receive(on: c)
-            case .failed(let e):
-                self.lost("连接失败：\(e.localizedDescription)")
-            case .waiting(let e):
-                self.lost("连不上电脑：\(e.localizedDescription)")
+            case .failed, .waiting:
+                self.attemptFailed()
             default:
                 break
             }
         }
         conn = c
+        // 3 秒内没收到 OK 就换下一个 IP
+        let w = DispatchWorkItem { [weak self, weak c] in
+            guard let self, let c, c === self.conn, !self.isConnected else { return }
+            self.attemptFailed()
+        }
+        attemptTimeout = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
         c.start(queue: .main)
     }
 
+    /// 还没连上时这个 IP 不行：试下一个；都不行就提示并过一会儿从头再试
+    private func attemptFailed() {
+        close()
+        guard wantConnected, let t = target else { return }
+        hostIndex += 1
+        if hostIndex < t.hosts.count {
+            tryHost()
+            return
+        }
+        state = .failed(Link.unreachable)
+        scheduleRetry()
+    }
+
+    /// 连上之后断了：从头重连
+    private func lost() {
+        close()
+        guard wantConnected else { return }
+        state = .failed("电脑断开了，正在重连…")
+        scheduleRetry()
+    }
+
+    private func scheduleRetry() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.wantConnected, self.conn == nil, self.target != nil else { return }
+            self.hostIndex = 0
+            self.tryHost()   // 失败原因先留在界面上，连上了再换成「已连接」
+        }
+    }
+
     private func close() {
+        attemptTimeout?.cancel()
+        attemptTimeout = nil
         pingTimer?.invalidate()
         pingTimer = nil
         conn?.cancel()
@@ -127,21 +201,15 @@ final class Link: ObservableObject {
         buffer = Data()
     }
 
-    private func lost(_ why: String) {
-        close()
-        guard wantConnected else { return }
-        state = .failed(why + "，正在重连…")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.wantConnected, self.conn == nil, let t = self.target else { return }
-            self.open(t.endpoint, t.code)
-        }
-    }
-
     private func receive(on c: NWConnection) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, done, err in
             guard let self, c === self.conn else { return }
             if let data { self.buffer.append(data); self.readLines() }
-            if done || err != nil { self.lost("电脑断开了"); return }
+            guard c === self.conn else { return }   // readLines 里可能已经关掉了
+            if done || err != nil {
+                if self.isConnected { self.lost() } else { self.attemptFailed() }
+                return
+            }
             self.receive(on: c)
         }
     }
@@ -149,16 +217,32 @@ final class Link: ObservableObject {
     private func readLines() {
         while let i = buffer.firstIndex(of: 0x0A) {
             let line = String(decoding: buffer[buffer.startIndex..<i], as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             buffer.removeSubrange(buffer.startIndex...i)
             if line.hasPrefix("OK") {
-                state = .connected(String(line.dropFirst(3)))
+                attemptTimeout?.cancel()
+                attemptTimeout = nil
+                // 连上的这个 IP 放到最前面，下次先试它
+                if var t = target, hostIndex > 0, hostIndex < t.hosts.count {
+                    t.hosts.insert(t.hosts.remove(at: hostIndex), at: 0)
+                    hostIndex = 0
+                    target = t
+                    save(t)
+                }
+                let name = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                state = .connected(name.isEmpty ? (target?.name ?? "电脑") : name)
+                pingTimer?.invalidate()
                 pingTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
                     self?.write("PING")
                 }
             } else if line.hasPrefix("ERR") {
+                // 配对码不对等：忘掉这台电脑，回扫码页重新扫
                 wantConnected = false
+                clearSaved()
                 close()
-                state = .failed(String(line.dropFirst(4)))
+                target = nil
+                let why = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                state = .failed(why.isEmpty ? "配对码不对，请重新扫码" : why)
                 return
             }
         }

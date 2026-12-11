@@ -10,11 +10,10 @@ struct VoiceRemoteApp: App {
 struct ContentView: View {
     @StateObject private var link = Link()
     @StateObject private var speech = Speech()
-    @AppStorage("code") private var code = ""
-    @AppStorage("manualHost") private var manualHost = ""
     @AppStorage("realtime") private var realtime = true
     @AppStorage("onDevice") private var onDevice = true
     @State private var history: [String] = []
+    @State private var showScanner = false
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
@@ -31,6 +30,11 @@ struct ContentView: View {
             }
         }
         .onAppear(perform: setup)
+        .onOpenURL { url in   // 用系统相机扫码打开 App
+            speech.stop()
+            showScanner = false
+            link.connect(url: url)
+        }
         .onChange(of: phase) { p in
             if p == .active { link.resume() }
             if p == .background { speech.stop() }   // 进后台苹果不让继续录音
@@ -48,49 +52,49 @@ struct ContentView: View {
             link.final(t)
             history.append(t)
         }
-        link.startBrowsing()
-        link.autoConnect()
+        link.autoConnect()   // 上次扫过码的，直接连
     }
 
-    // MARK: 连接页
+    // MARK: 连接页（扫码）
     private var connectView: some View {
-        Form {
-            Section {
-                TextField("电脑上显示的 6 位数字", text: $code)
-                    .keyboardType(.numberPad)
-                    .font(.title3.monospacedDigit())
-                    .onChange(of: code) { v in code = String(v.filter(\.isNumber).prefix(6)) }
-            } header: { Text("配对码") } footer: {
-                Text("在电脑的「语音转文字」窗口点右上角手机图标就能看到。")
-            }
+        VStack(spacing: 20) {
+            Spacer()
+            Image(systemName: "qrcode.viewfinder")
+                .font(.system(size: 80))
+                .foregroundStyle(.indigo)
+            Text("在电脑的「语音转文字」窗口点右上角手机图标，会显示一个二维码")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
 
-            Section("同一个 WiFi 里的电脑") {
-                if link.computers.isEmpty {
-                    HStack { ProgressView(); Text("正在找电脑…").foregroundStyle(.secondary) }
-                }
-                ForEach(link.computers, id: \.self) { name in
-                    Button {
-                        link.connect(computer: name, code: code)
-                    } label: {
-                        Label(name, systemImage: "desktopcomputer")
-                    }
-                    .disabled(code.count != 6)
-                }
+            Button { showScanner = true } label: {
+                Label("扫码连接", systemImage: "qrcode.viewfinder")
+                    .font(.title2.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: 64)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .padding(.horizontal, 32)
 
-            Section {
-                TextField("例如 192.168.1.183", text: $manualHost)
-                    .keyboardType(.decimalPad)
-                Button("连接这个地址") { link.connect(host: manualHost, code: code) }
-                    .disabled(code.count != 6 || manualHost.isEmpty)
-            } header: { Text("找不到？手动填电脑 IP") }
+            Text("也可以直接用 iPhone 相机扫电脑上的二维码")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
 
             if case .connecting = link.state {
-                Section { HStack { ProgressView(); Text("正在连接…") } }
+                HStack { ProgressView(); Text("正在连接…") }
             }
             if case let .failed(why) = link.state {
-                Section { Text(why).foregroundStyle(.red) }
+                Text(why)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
             }
+            Spacer()
+            Spacer()
+        }
+        .sheet(isPresented: $showScanner) {
+            ScannerSheet { url in link.connect(url: url) }
         }
     }
 
