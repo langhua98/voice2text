@@ -18,3 +18,4 @@ ios/signing/
 # XcodeGen 生成的东西
 ios/VoiceRemote/*.xcodeproj
 ios/VoiceRemote/Sources/Info.plist
+dist_new/

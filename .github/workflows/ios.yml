@@ -6,6 +6,7 @@ name: iOS 编译
 
 on:
   push:
+    branches: [main]   # 只有 main 出 Release，别的分支不重复编译
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
