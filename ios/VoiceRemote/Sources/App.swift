@@ -77,6 +77,10 @@ struct ContentView: View {
     // 手机剪贴板有新内容
     @State private var clipAvailable = false
 
+    // 截屏：点一次开始框选截图，再点一次退出截图（Esc）
+    @State private var snipping = false
+    @State private var snipToken = 0
+
     var body: some View {
         ZStack {
             Palette.bg.ignoresSafeArea()
@@ -373,7 +377,7 @@ struct ContentView: View {
                 // 撤销 · 截屏 · 退格 · 回车
                 HStack(spacing: 10) {
                     keyButton("撤销", "arrow.uturn.backward") { undo() }
-                    keyButton("截屏", "scissors") { pressKey("screenshot") }
+                    keyButton(snipping ? "退出截屏" : "截屏", snipping ? "xmark" : "scissors", active: snipping) { toggleSnip() }
                     keyButton("退格", "delete.backward") { pressKey("backspace") }
                     keyButton("回车", "return") { pressKey("enter") }
                 }
@@ -628,16 +632,17 @@ struct ContentView: View {
 
     // MARK: 按键
     /// 上面一排：石墨色实体键帽，图标铺满
-    private func keyButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+    private func keyButton(_ title: String, _ icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 24, weight: .semibold))
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
-                    .tracking(0.8)
-                    .foregroundStyle(Color.white.opacity(0.72))
+                    .tracking(active ? 0 : 0.8)
+                    .lineLimit(1)
+                    .foregroundStyle(active ? Palette.red : Color.white.opacity(0.72))
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(active ? Palette.red : Color.white)
             .frame(maxWidth: .infinity)
             .frame(height: 68)
         }
@@ -722,7 +727,7 @@ struct ContentView: View {
                     .disabled(history.isEmpty)
                 }
                 Section {
-                    Text("撤销：删掉刚打到电脑上的一句。截屏按的是电脑上的 Win+Shift+S（框选截图）；复制、粘贴是 Ctrl+C、Ctrl+V。点输入框可以打字，打的字直接同步到电脑上。")
+                    Text("撤销：删掉刚打到电脑上的一句。截屏按的是电脑上的 Win+Shift+S（框选截图），再点一次是 Esc 退出截图；复制、粘贴是 Ctrl+C、Ctrl+V。点输入框可以打字，打的字直接同步到电脑上。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -849,7 +854,21 @@ struct ContentView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if sentToken == tk { showSent = false } }
     }
 
+    /// 截屏键：第一次框选截图，第二次退出截图；20 秒没动自动复原
+    private func toggleSnip() {
+        if snipping {
+            pressKey("escape")
+        } else {
+            pressKey("screenshot")
+            snipping = true
+            snipToken += 1
+            let tk = snipToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { if snipToken == tk { snipping = false } }
+        }
+    }
+
     private func pressKey(_ name: String) {
+        if name != "screenshot" { snipping = false }   // 按了别的键：截图已结束或被退出
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         link.key(name)
         tailIntact = false   // 电脑上光标后面多了别的，不能再退格替换上一句

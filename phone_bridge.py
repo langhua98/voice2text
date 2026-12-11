@@ -6,7 +6,7 @@
     P <文字>                  这句话目前识别到的全部文字（会不断变化）
     F <文字>                  这句话说完了，最终文字
     X                         撤掉这句话已经打上去的字
-    K enter|backspace|space|tab|screenshot|copy|paste   （screenshot = Win+Shift+S 框选截图，copy/paste = Ctrl+C/Ctrl+V）
+    K enter|backspace|space|tab|escape|screenshot|copy|paste   （screenshot = Win+Shift+S 框选截图，escape = 退出截图，copy/paste = Ctrl+C/Ctrl+V）
     D <n>                     连按 n 次退格（手机上"撤销上一句"用）
     PING                     电脑回 PONG
     AUDIO START 16000        开始发声音（16kHz 单声道 16 位 PCM），由电脑识别 + AI 纠错
@@ -37,7 +37,7 @@ PORT = 47890
 INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
-VK = {"enter": 0x0D, "backspace": 0x08, "space": 0x20, "tab": 0x09}
+VK = {"enter": 0x0D, "backspace": 0x08, "space": 0x20, "tab": 0x09, "escape": 0x1B}
 # 组合键：依次按下，再倒序松开。screenshot = Win+Shift+S（Windows 自带框选截图）
 COMBO = {"screenshot": [0x5B, 0x10, 0x53],  # Win+Shift+S
          "copy": [0x11, 0x43],                # Ctrl+C
