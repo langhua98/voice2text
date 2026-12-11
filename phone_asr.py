@@ -8,8 +8,10 @@
 import base64
 import difflib
 import json
+import os
 import queue
 import re
+import subprocess
 import threading
 import time
 import urllib.request
@@ -78,15 +80,25 @@ class Region:
 
 
 # ---------- 大模型纠错 ----------
+# 只让模型输出"改了哪里"，大部分句子只回一个"无"，比让它重写整句快好几倍
 PROMPT = (
-    "你是语音识别纠错器。用户给你一句语音识别结果，里面常有同音字、近音字、错别字和标点错误，你要把它们改对。\n"
-    "规则：\n"
-    "1. 读不通、不合常理的字词，换成读音相同或相近、放进句子里通顺的词。例如\"再会议室\"→\"在会议室\"，\"第二机度\"→\"第二季度\"。\n"
-    "2. 意思、语气、口头禅都不要变，不要润色，不要增删内容。本来就对的句子原样输出。\n"
-    "3. 不要在中文和英文、数字之间加空格。\n"
-    "4. 只输出改好的这一句，不要解释，不要加引号。"
+    "找出语音识别句子里的同音错字、近音错字并改正。只改读不通的字词，对的不要动，不要润色，不要加空格。"
+    "只输出改动，格式：错词→对词。错词要连同前后的字一起写，至少两个字；多处用；分隔。没有错误只输出：无\n"
+    "例：输入\"明天再会议室开会，讨论第二机度计划\" 输出\"再会议室→在会议室；第二机度→第二季度\""
 )
-WORDS_RULE = "\n5. 用户的专有词（原样保留；读音像这些词的，改成这些词）：{}"
+WORDS_RULE = "\n专有词（原样保留；读音像这些词的，改成这些词）：{}"
+
+# 程序自己开一个 Ollama：用核显加速（Ollama 默认不用核显），端口和你自己的 Ollama 分开
+OWN_PORT = 11435
+
+
+def find_ollama():
+    import shutil
+    p = shutil.which("ollama")
+    if p:
+        return p
+    p = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama", "ollama.exe")
+    return p if os.path.exists(p) else None
 
 
 class Corrector:
@@ -94,30 +106,65 @@ class Corrector:
         self.settings = settings          # 函数，返回 {"correct": bool, "model": str, "words": [..]}
         self.q = queue.Queue()
         self.model = None
+        self.base = None                  # 实际用的 Ollama 地址
         self.status = "未检查"
         threading.Thread(target=self._worker, daemon=True).start()
 
-    @staticmethod
-    def _call(path, body=None, timeout=30):
+    def _call(self, path, body=None, timeout=30, base=None):
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(OLLAMA + path, data, {"Content-Type": "application/json"})
+        req = urllib.request.Request((base or self.base) + path, data, {"Content-Type": "application/json"})
         return json.load(urllib.request.urlopen(req, timeout=timeout))
+
+    def _alive(self, base):
+        try:
+            self._call("/api/version", timeout=2, base=base)
+            return True
+        except Exception:
+            return False
+
+    def _server(self):
+        """优先用程序自己开的、带核显加速的 Ollama；开不起来就用你平时的 Ollama"""
+        own = "http://127.0.0.1:%d" % OWN_PORT
+        if self._alive(own):
+            return own, True
+        exe = find_ollama()
+        if exe:
+            env = dict(os.environ, OLLAMA_HOST="127.0.0.1:%d" % OWN_PORT,
+                       OLLAMA_VULKAN="1", OLLAMA_IGPU_ENABLE="1")
+            try:
+                subprocess.Popen([exe, "serve"], env=env, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                 creationflags=0x08000000)  # 不弹黑窗口
+                for _ in range(40):
+                    time.sleep(0.5)
+                    if self._alive(own):
+                        return own, True
+            except OSError:
+                pass
+        return OLLAMA, False
 
     def check(self):
         """找可用的模型，顺便把它加载进内存（第一次要等十几秒）"""
         want = self.settings().get("model") or ""
+        self.base, self.fast = self._server()
         try:
             names = [m["name"] for m in self._call("/api/tags", timeout=3).get("models", [])]
         except Exception:
-            self.model, self.status = None, "没连上 Ollama，请先打开 Ollama"
+            self.model, self.status = None, "没找到 Ollama，请先安装并打开 Ollama"
             return False
         if not names:
             self.model, self.status = None, "Ollama 里还没有模型"
             return False
         self.model = want if want in names else names[0]
         try:
-            self._ask("你好", [], timeout=120)
-            self.status = "就绪（%s）" % self.model
+            self._ask("你好", [], timeout=180)
+            gpu = False
+            try:
+                ps = self._call("/api/ps", timeout=3).get("models", [])
+                gpu = any(m.get("size_vram") for m in ps)
+            except Exception:
+                pass
+            self.status = "就绪（%s，%s）" % (self.model, "核显加速" if gpu else "CPU")
             return True
         except Exception as e:
             self.model, self.status = None, "模型加载失败：%s" % e
@@ -127,13 +174,13 @@ class Corrector:
         s = self.settings()
         words = [w.strip() for w in s.get("words", []) if w.strip()]
         system = PROMPT + (WORDS_RULE.format("、".join(words)) if words else "")
-        user = ""
-        if context:
-            user += "上文（只做参考，不要输出）：" + "".join(context) + "\n"
-        user += "要纠错的句子：" + text
+        # 不带上文：实测带了上文模型反而容易乱改，还多花时间
+        user = "输入：" + text
         r = self._call("/api/chat", {
-            "model": self.model, "stream": False, "think": False, "keep_alive": -1,
-            "options": {"temperature": 0, "num_predict": max(32, len(text) * 3)},
+            # 自己开的 Ollama 一直留着模型（不然隔一会儿第一句要等十几秒）；用你的 Ollama 时 30 分钟后释放
+            "model": self.model, "stream": False, "think": False,
+            "keep_alive": -1 if getattr(self, "fast", False) else "30m",
+            "options": {"temperature": 0, "num_predict": 64},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }, timeout=timeout)
         return r["message"]["content"]
@@ -147,11 +194,30 @@ class Corrector:
             result = None
             try:
                 if self.settings().get("correct", True) and (self.model or self.check()):
-                    result = clean(text, self._ask(text, context))
+                    result = apply_fixes(text, self._ask(text, context))
             except Exception as e:
                 self.status = "纠错出错：%s" % e
                 self.model = None  # 下次重新检查
             done(sid, result)
+
+
+def apply_fixes(orig, out):
+    """把"错词→对词；..."套到原句上。错词在句子里必须正好出现一次，免得改错地方"""
+    out = (out or "").strip().strip("\"'“”")
+    if not out or out.startswith("无"):
+        return None
+    new = orig
+    for part in re.split(r"[；;\n]", out):
+        if "→" not in part:
+            continue
+        a, b = (x.strip().strip("\"'“”") for x in part.split("→", 1))
+        if new.count(a) != 1:
+            a = re.sub(r"\s+", "", a)     # 模型抄错词时爱多加空格
+        if new.count(a) == 0 and new.count(b) == 1:
+            a, b = b, a                   # 模型偶尔把左右写反（"在吗→再吗"），错词一定在原句里
+        if a and a != b and new.count(a) == 1:
+            new = new.replace(a, b, 1)
+    return clean(orig, new)
 
 
 def clean(orig, out):
@@ -168,7 +234,7 @@ def clean(orig, out):
         return None
     if not (0.6 <= len(out) / max(1, len(orig)) <= 1.6):
         return None
-    if difflib.SequenceMatcher(None, orig, out).ratio() < 0.6:
+    if len(orig) >= 10 and difflib.SequenceMatcher(None, orig, out).ratio() < 0.6:
         return None  # 改得太多，多半是模型自己发挥了
     return out
 
