@@ -158,10 +158,14 @@ body[data-state="loading"] .mic .i-spin, body[data-state="finishing"] .mic .i-sp
   background: var(--surface); box-shadow: var(--shadow); font-size: 13px; line-height: 1.8;
 }
 .phone-panel.show { display: block; animation: pop .2s ease-out; }
-.phone-panel .k { color: var(--muted); display: inline-block; width: 64px; }
-.phone-panel .code { font-size: 20px; font-weight: 700; letter-spacing: 4px; color: var(--accent-2); user-select: text; }
-.phone-panel .ip { font-variant-numeric: tabular-nums; user-select: text; }
+.phone-panel { text-align: center; }
+.phone-panel .qr { display: flex; justify-content: center; }
+.phone-panel .qr svg { width: 176px; height: 176px; border-radius: 10px; shape-rendering: crispEdges; }
+.phone-panel .qr-title { font-size: 14px; font-weight: 600; margin-top: 8px; }
+.phone-panel.linked .qr { display: none; }
+.phone-panel.linked .qr-title { color: var(--ok); }
 .phone-panel .tip { color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.6; }
+.phone-panel .tip.small { font-size: 11px; opacity: .8; user-select: text; font-variant-numeric: tabular-nums; }
 .tag {
   font-size: 11px; font-weight: 600; color: var(--accent-2); background: var(--accent-soft);
   padding: 1px 6px; border-radius: 5px; margin-left: 6px;
@@ -195,10 +199,10 @@ body[data-state="loading"] .mic .i-spin, body[data-state="finishing"] .mic .i-sp
 </header>
 
 <div class="phone-panel" id="phonePanel">
-  <div><span class="k">手机</span><span id="phoneState">未连接</span></div>
-  <div><span class="k">配对码</span><span class="code" id="phoneCode">------</span></div>
-  <div><span class="k">电脑地址</span><span class="ip" id="phoneIp">-</span></div>
-  <div class="tip">iPhone 和电脑连同一个 WiFi，打开手机 App 选这台电脑、输入配对码。<br>说话时文字会实时打进电脑上光标所在的输入框。</div>
+  <div class="qr" id="phoneQr"></div>
+  <div class="qr-title" id="phoneState">用 iPhone 相机扫码，自动连接</div>
+  <div class="tip">手机和电脑要连同一个 WiFi。连上后，手机说话，字会实时打进电脑光标所在的输入框。</div>
+  <div class="tip small" id="phoneIp"></div>
 </div>
 
 <main id="list">
@@ -267,17 +271,23 @@ const app = {
   },
   phone(kind, d) {
     const live = $('liveText');
+    const panel = $('phonePanel');
     if (kind === 'info' || kind === 'listening') {
-      $('phoneCode').textContent = d.code;
-      $('phoneIp').textContent = (d.ips.length ? d.ips.join('，') : '没有联网') + '  端口 ' + d.port;
+      $('phoneQr').innerHTML = d.qr || '';
+      $('phoneIp').textContent = d.ips.length
+        ? '电脑 ' + d.ips.join('，') + ' · 端口 ' + d.port + ' · 配对码 ' + d.code
+        : '电脑没有连上网络';
       if (d.phone) app.phone('connected', d.phone);
+      else if (!panel.dataset.seen) { panel.dataset.seen = 1; panel.classList.add('show'); }  // 第一次打开就把二维码亮出来
     } else if (kind === 'connected') {
-      $('phoneState').textContent = '已连接 · ' + d;
+      $('phoneState').textContent = '✓ 已连接 · ' + d;
       $('phoneBtn').classList.add('linked');
+      panel.classList.add('linked'); panel.classList.remove('show');
       app.toast('手机已连接：' + d);
     } else if (kind === 'disconnected') {
-      $('phoneState').textContent = '未连接';
+      $('phoneState').textContent = '用 iPhone 相机扫码，自动连接';
       $('phoneBtn').classList.remove('linked');
+      panel.classList.remove('linked');
       live.textContent = '';
       app.toast('手机已断开');
     } else if (kind === 'partial') {

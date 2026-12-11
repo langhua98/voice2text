@@ -17,6 +17,7 @@ import os
 import random
 import socket
 import threading
+import urllib.parse
 
 PORT = 47890
 SERVICE_TYPE = "_voice2text._tcp.local."
@@ -171,6 +172,15 @@ def lan_ips():
     return ips
 
 
+def qr_svg(text):
+    """手机扫的二维码。深色码、白底，深色界面里也好扫"""
+    try:
+        import segno
+        return segno.make(text, error="m").svg_inline(border=2, dark="#111", light="#fff", omitsize=True)
+    except Exception:
+        return ""
+
+
 def _unescape(s):
     out, i = [], 0
     while i < len(s):
@@ -200,7 +210,10 @@ class PhoneBridge:
         self.lock = threading.Lock()
 
     def info(self):
-        return {"code": self.code, "ips": lan_ips(), "port": PORT,
+        ips = lan_ips()
+        url = "v2t://connect?" + urllib.parse.urlencode(
+            {"h": ",".join(ips), "p": PORT, "c": self.code, "n": socket.gethostname()}, safe=",")
+        return {"code": self.code, "ips": ips, "port": PORT, "url": url, "qr": qr_svg(url),
                 "host": socket.gethostname(), "phone": self.client_name if self.client else ""}
 
     def start(self):
