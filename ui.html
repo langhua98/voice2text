@@ -165,6 +165,19 @@ body[data-state="loading"] .mic .i-spin, body[data-state="finishing"] .mic .i-sp
 .phone-panel.linked .qr { display: none; }
 .phone-panel.linked .qr-title { color: var(--ok); }
 .phone-panel .tip { color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.6; }
+.phone-panel .fix { text-align: left; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; }
+.fix-row { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.fix-status { font-size: 11.5px; color: var(--muted); }
+.fix-status.ok { color: var(--ok); }
+.fix-tip { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 4px 0 6px; }
+.fix-label { display: block; color: var(--muted); font-size: 11.5px; margin-top: 6px; }
+.fix textarea, .fix input:not([type]) {
+  width: 100%; margin-top: 3px; font: inherit; font-size: 12.5px; color: var(--text);
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; resize: vertical;
+}
+.fix-label input { width: auto !important; margin-left: 4px; }
+.card.fixed .txt { animation: flash 1.2s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, var(--ok) 22%, transparent); } }
 .phone-panel .tip.small { font-size: 11px; opacity: .8; user-select: text; font-variant-numeric: tabular-nums; }
 .tag {
   font-size: 11px; font-weight: 600; color: var(--accent-2); background: var(--accent-soft);
@@ -203,6 +216,13 @@ body[data-state="loading"] .mic .i-spin, body[data-state="finishing"] .mic .i-sp
   <div class="qr-title" id="phoneState">用 iPhone 相机扫码，自动连接</div>
   <div class="tip">手机和电脑要连同一个 WiFi。连上后，手机说话，字会实时打进电脑光标所在的输入框。</div>
   <div class="tip small" id="phoneIp"></div>
+  <div class="fix">
+    <label class="fix-row"><input type="checkbox" id="fixOn"> <b>AI 纠错</b><span class="grow"></span><span class="fix-status" id="fixStatus">检查中…</span></label>
+    <div class="fix-tip">手机说话时由这台电脑识别，每句说完交给本机 Ollama 改错别字，改好后自动替换。</div>
+    <label class="fix-label">常用词（每行一个，AI 不会改它们，听着像的会改成它们）</label>
+    <textarea id="fixWords" rows="3" placeholder="例如：&#10;挖机&#10;BK7258&#10;Claude"></textarea>
+    <label class="fix-label">模型 <input id="fixModel" placeholder="qwen3.5:latest"></label>
+  </div>
 </div>
 
 <main id="list">
@@ -295,14 +315,25 @@ const app = {
       if (document.body.dataset.state !== 'recording') live.textContent = d ? '📱 ' + d : '';
     } else if (kind === 'final') {
       live.textContent = '';
-      if (d) app.addLine(d, true);
+      if (d && d.text) app.addLine(d.text, true, d.id);
+    } else if (kind === 'corrected') {
+      // AI 纠错回来了：把那张卡片换成改好的字，闪一下
+      const card = document.querySelector('.card[data-id="' + d.id + '"]');
+      if (card) {
+        card.querySelector('.txt').textContent = d.text;
+        card.classList.remove('fixed'); void card.offsetWidth; card.classList.add('fixed');
+      }
+    } else if (kind === 'llm') {
+      $('fixStatus').textContent = d;
+      $('fixStatus').classList.toggle('ok', d.startsWith('就绪'));
     } else if (kind === 'error') {
       app.toast(d, 5000);
     }
   },
-  addLine(text, fromPhone) {
+  addLine(text, fromPhone, id) {
     $('empty').style.display = 'none';
     const card = document.createElement('div'); card.className = 'card';
+    if (id != null) card.dataset.id = id;
     const txt = document.createElement('div'); txt.className = 'txt';
     txt.contentEditable = 'plaintext-only'; txt.spellcheck = false; txt.textContent = text;
     const meta = document.createElement('div'); meta.className = 'meta';
@@ -357,7 +388,18 @@ $('pin').onclick = () => {
   if (api()) api().pin(on);
   app.toast(on ? '窗口已置顶' : '已取消置顶');
 };
-window.addEventListener('pywebviewready', () => api().ui_ready());
+window.addEventListener('pywebviewready', async () => {
+  api().ui_ready();
+  // 纠错设置：读出来填好，改了就存
+  const s = await api().fix_settings();
+  $('fixOn').checked = s.correct; $('fixWords').value = (s.words || []).join('\n');
+  $('fixModel').value = s.model || ''; $('fixStatus').textContent = s.correct ? s.status : '已关闭';
+  const save = () => api().set_fix_settings({
+    correct: $('fixOn').checked, model: $('fixModel').value.trim(),
+    words: $('fixWords').value.split('\n').map(w => w.trim()).filter(Boolean),
+  });
+  $('fixOn').onchange = save; $('fixWords').onchange = save; $('fixModel').onchange = save;
+});
 </script>
 </body>
 </html>

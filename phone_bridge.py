@@ -9,6 +9,14 @@
     K enter|backspace|space|tab|screenshot   （screenshot = Win+Shift+S 框选截图）
     D <n>                     连按 n 次退格（手机上"撤销上一句"用）
     PING                     电脑回 PONG
+    AUDIO START 16000        开始发声音（16kHz 单声道 16 位 PCM），由电脑识别 + AI 纠错
+    A <base64>               一段声音（建议每 100 毫秒一段）
+    AUDIO STOP               不说了，电脑把最后一句收尾
+  电脑 -> 手机（只在电脑识别时）
+    S P <文字>               正在说的这句，实时更新
+    S F <编号> <文字>        这句说完了（已经打到电脑上）
+    S C <编号> <文字>        AI 纠错后的这句（电脑上已经替换好）
+    S E <说明>               出错提示
 手机通过扫电脑窗口里的二维码（v2t://connect?h=IP,IP&p=端口&c=配对码&n=电脑名）拿到连接信息。
 """
 import ctypes
@@ -20,6 +28,8 @@ import socket
 import threading
 import time
 import urllib.parse
+
+from phone_asr import AudioSession, Corrector, Region
 
 PORT = 47890
 
@@ -124,6 +134,9 @@ class Typer:
             self.typed = "" if final else text
             return ok
 
+    def same_window(self):
+        return user32.GetForegroundWindow() == self.hwnd
+
     def cancel(self):
         with self.lock:
             if self.typed and user32.GetForegroundWindow() == self.hwnd:
@@ -151,19 +164,32 @@ def _config_path():
     return os.path.join(d, "phone.json")
 
 
-def load_pair_code():
-    p = _config_path()
+DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": []}
+
+
+def load_config():
+    """配对码 + 纠错设置，存在 %APPDATA%\\voice2text\\phone.json"""
     try:
-        with open(p, encoding="utf-8") as f:
-            code = json.load(f)["code"]
-            if len(code) == 6 and code.isdigit():
-                return code
+        with open(_config_path(), encoding="utf-8") as f:
+            cfg = json.load(f)
     except Exception:
-        pass
-    code = "%06d" % random.SystemRandom().randint(0, 999999)
-    with open(p, "w", encoding="utf-8") as f:
-        json.dump({"code": code}, f)
-    return code
+        cfg = {}
+    for k, v in DEFAULTS.items():
+        cfg.setdefault(k, v)
+    code = str(cfg.get("code", ""))
+    if not (len(code) == 6 and code.isdigit()):
+        cfg["code"] = "%06d" % random.SystemRandom().randint(0, 999999)
+        save_config(cfg)
+    return cfg
+
+
+def save_config(cfg):
+    with open(_config_path(), "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=1)
+
+
+def _escape(s):
+    return s.replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n")
 
 
 def lan_ips():
@@ -212,13 +238,70 @@ class PhoneBridge:
     ('listening', {...}) ('connected', 手机名) ('disconnected', 手机名)
     ('partial', 文字) ('final', 文字) ('error', 说明)"""
 
-    def __init__(self, on_event):
+    def __init__(self, on_event, engine_getter=lambda: None):
         self.on_event = on_event
-        self.code = load_pair_code()
+        self.engine_getter = engine_getter     # 电脑上的 SenseVoice（手机只收音时用）
+        self.cfg = load_config()
+        self.code = self.cfg["code"]
         self.typer = Typer()
+        self.region = Region(self.typer)
+        self.corrector = Corrector(lambda: self.cfg)
         self.client = None
         self.client_name = ""
         self.lock = threading.Lock()
+        self.send_lock = threading.Lock()
+        self.sid = 0
+        self.context = []                      # 最近几句，给纠错当上文
+
+    # ----- 纠错设置（界面调用）-----
+    def settings(self):
+        return {"correct": self.cfg["correct"], "model": self.cfg["model"],
+                "words": self.cfg["words"], "status": self.corrector.status}
+
+    def set_settings(self, s):
+        for k in ("correct", "model", "words"):
+            if k in s:
+                self.cfg[k] = s[k]
+        save_config(self.cfg)
+        self.corrector.model = None            # 模型可能换了，下次重新检查
+        threading.Thread(target=self._check_llm, daemon=True).start()
+
+    def _check_llm(self):
+        if self.cfg["correct"]:
+            self.corrector.check()
+        self.on_event("llm", self.corrector.status if self.cfg["correct"] else "已关闭")
+
+    def _send(self, conn, line):
+        with self.send_lock:
+            try:
+                conn.sendall((line + "\n").encode("utf-8"))
+            except OSError:
+                pass
+
+    # ----- 电脑识别的结果 -----
+    def _asr_partial(self, conn, text):
+        self.region.set_partial(text)
+        self._send(conn, "S P " + _escape(text))
+        self.on_event("partial", text)
+
+    def _asr_final(self, conn, text):
+        self.sid += 1
+        sid = self.sid
+        fix = bool(self.cfg["correct"])
+        self.region.add_final(sid, text, settled=not fix)
+        self._send(conn, "S F %d %s" % (sid, _escape(text)))
+        self.on_event("final", {"id": sid, "text": text})
+        if fix:
+            ctx = self.context[-2:]
+
+            def done(i, new):
+                if self.region.settle(i, new) and new:
+                    self._send(conn, "S C %d %s" % (i, _escape(new)))
+                    self.on_event("corrected", {"id": i, "text": new})
+                    self.context = [new if c == text else c for c in self.context]
+
+            self.corrector.submit(sid, text, ctx, done)
+        self.context = (self.context + [text])[-5:]
 
     def info(self):
         ips = lan_ips()
@@ -230,6 +313,7 @@ class PhoneBridge:
     def start(self):
         threading.Thread(target=self._serve, daemon=True).start()
         threading.Thread(target=self._watch_ips, daemon=True).start()
+        threading.Thread(target=self._check_llm, daemon=True).start()  # 提前把纠错模型加载好
 
     def _watch_ips(self):
         # 换了 WiFi、IP 变了：二维码跟着更新，手机重新扫就能连
@@ -260,6 +344,7 @@ class PhoneBridge:
         conn.settimeout(10)  # 配对前 10 秒内必须说 HELLO
         f = conn.makefile("rb")
         name = ""
+        session = None
         try:
             first = f.readline().decode("utf-8", "replace").rstrip("\r\n")
             parts = first.split(" ", 2)
@@ -284,26 +369,54 @@ class PhoneBridge:
             for raw in f:
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
                 cmd, _, arg = line.partition(" ")
-                if cmd == "P":
+                if cmd == "A":                       # 一段音频（最常见，放最前）
+                    if session:
+                        session.feed_b64(arg)
+                elif cmd == "AUDIO":
+                    if arg.startswith("START"):
+                        if session:
+                            session.stop()
+                        eng = self.engine_getter()
+                        if eng is None:
+                            self._send(conn, "S E " + _escape("电脑上的识别模型还在加载，稍等几秒再试"))
+                            session = None
+                        else:
+                            session = AudioSession(
+                                eng, lambda t, c=conn: self._asr_partial(c, t),
+                                lambda t, c=conn: self._asr_final(c, t))
+                    elif arg.startswith("STOP") and session:
+                        session.stop()
+                        session = None
+                elif cmd == "P":
                     text = _unescape(arg)
+                    self.region.reset()
                     self.typer.update(text, final=False)
                     self.on_event("partial", text)
                 elif cmd == "F":
                     text = _unescape(arg)
+                    self.region.reset()
                     self.typer.update(text, final=True)
-                    self.on_event("final", text)
+                    self.on_event("final", {"id": None, "text": text})
                 elif cmd == "X":
+                    if session:
+                        session.drop()
+                    self.region.set_partial("")
                     self.typer.cancel()
+                    self.region.reset()
                     self.on_event("partial", "")
                 elif cmd == "K":
+                    self.region.reset()
                     self.typer.key(arg.strip())
                 elif cmd == "D" and arg.strip().isdigit():
+                    self.region.reset()
                     self.typer.backspace(int(arg))
                 elif cmd == "PING":
-                    conn.sendall(b"PONG\n")
+                    self._send(conn, "PONG")
         except (OSError, ValueError):
             pass
         finally:
+            if session:
+                session.stop()
             with self.lock:
                 mine = self.client is conn
                 if mine:

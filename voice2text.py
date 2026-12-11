@@ -41,15 +41,18 @@ class Engine:
         cfg.silero_vad.max_speech_duration = 25
         cfg.sample_rate = SAMPLE_RATE
         self.vad_config = cfg
+        self.decode_lock = threading.Lock()
         self.window = cfg.silero_vad.window_size
 
     def new_vad(self):
         return sherpa_onnx.VoiceActivityDetector(self.vad_config, buffer_size_in_seconds=120)
 
     def recognize(self, samples):
-        s = self.recognizer.create_stream()
-        s.accept_waveform(SAMPLE_RATE, samples)
-        self.recognizer.decode_stream(s)
+        # 电脑麦克风和手机可能同时在识别，排队用同一个模型
+        with self.decode_lock:
+            s = self.recognizer.create_stream()
+            s.accept_waveform(SAMPLE_RATE, samples)
+            self.recognizer.decode_stream(s)
         return s.result.text.strip()
 
 
@@ -154,7 +157,7 @@ class Core:
         self.hotkey_failed = False
         self.ui_loaded = False
         self.lock = threading.Lock()
-        self.phone = PhoneBridge(self.on_phone)
+        self.phone = PhoneBridge(self.on_phone, lambda: self.engine)
 
     def on_phone(self, kind, data):
         # 手机那边的状态和文字推给界面
@@ -310,6 +313,12 @@ class Api:
 
     def phone_info(self):
         return self._core.phone.info()
+
+    def fix_settings(self):
+        return self._core.phone.settings()
+
+    def set_fix_settings(self, s):
+        self._core.phone.set_settings(s)
 
     def toggle(self):
         self._core.toggle()
