@@ -25,20 +25,25 @@ OLLAMA = "http://127.0.0.1:11434"
 # ---------- 电脑上已经打出去、还可能被改的文字 ----------
 class Region:
     """几句"已说完但还没纠错完"的话 + 正在说的这句。
-    每次有变化就把整段文字交给 Typer，Typer 只改不同的部分。"""
+    每次有变化就把整段文字交给 Typer，Typer 只改不同的部分。
+    你自己动了键盘/鼠标、或者换了输入框：之前打的字就不再碰，正在说的这句剩下的也不打了。"""
 
     def __init__(self, typer):
         self.typer = typer
         self.segs = []        # [id, 文字, 是否不会再变]
         self.partial = ""
+        self.skip = False     # 这句话说到一半被你打断了：剩下的部分不打
         self.lock = threading.Lock()
+
+    def _check(self):
+        if self.typer.interrupted():
+            self.skip = bool(self.partial)
+            self.segs = []
+            self.partial = ""
+            self.typer.typed = ""
 
     def _render(self):
         t = self.typer
-        if t.typed and not t.same_window():
-            # 换了窗口：前面的句子留在原窗口，不再去改
-            self.segs = []
-            t.typed = ""
         t.update("".join(s[1] for s in self.segs) + self.partial, final=False)
         # 开头已经定下来的句子移出去，以后不会再碰它们
         while self.segs and self.segs[0][2]:
@@ -52,18 +57,29 @@ class Region:
 
     def set_partial(self, text):
         with self.lock:
+            self._check()
+            if self.skip:
+                self.skip = bool(text)   # 这句结束了（空字幕）就恢复
+                return
             self.partial = text
             self._render()
 
     def add_final(self, sid, text, settled):
+        """返回 False 表示这句被你打断了，没打上去"""
         with self.lock:
+            self._check()
+            if self.skip:
+                self.skip = False
+                return False
             self.partial = ""
             self.segs.append([sid, text, settled])
             self._render()
+            return True
 
     def settle(self, sid, new_text=None):
         """纠错回来了（new_text 为 None 表示不用改）"""
         with self.lock:
+            self._check()
             for s in self.segs:
                 if s[0] == sid:
                     if new_text is not None:
@@ -71,12 +87,13 @@ class Region:
                     s[2] = True
                     self._render()
                     return True
-            return False  # 已经换了窗口或按过别的键，这句不管了
+            return False  # 已经换了输入框或你动过键盘鼠标，这句不管了
 
     def reset(self):
         with self.lock:
             self.segs = []
             self.partial = ""
+            self.skip = False
 
 
 # ---------- 大模型纠错 ----------
@@ -102,13 +119,73 @@ def find_ollama():
 
 
 class Corrector:
-    def __init__(self, settings):
+    IDLE = "30m"   # 闲置这么久就把模型移出内存（约 5.6GB），下次说话时自动重新加载
+
+    def __init__(self, settings, on_status=lambda s: None):
         self.settings = settings          # 函数，返回 {"correct": bool, "model": str, "words": [..]}
+        self.on_status = on_status        # 状态变了告诉界面
         self.q = queue.Queue()
         self.model = None
         self.base = None                  # 实际用的 Ollama 地址
+        self.proc = None                  # 这次是我们自己开的 Ollama 的话，记下进程，退出时关掉
         self.status = "未检查"
         threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._watch_mem, daemon=True).start()
+
+    def _set_status(self, s):
+        if s != self.status:
+            self.status = s
+            self.on_status(s)
+
+    def _loaded_size(self):
+        """模型现在占多少内存（GB）；没加载返回 None"""
+        try:
+            for m in self._call("/api/ps", timeout=3).get("models", []):
+                if m.get("name") == self.model or m.get("model") == self.model:
+                    return m.get("size", 0) / 1e9, bool(m.get("size_vram"))
+        except Exception:
+            pass
+        return None
+
+    def _ready_text(self):
+        got = self._loaded_size()
+        if not got:
+            return "就绪（%s，空闲已释放内存，说话时自动加载）" % self.model
+        gb, gpu = got
+        return "就绪（%s，%s，占内存 %.1fGB）" % (self.model, "核显加速" if gpu else "CPU", gb)
+
+    def _watch_mem(self):
+        # 每分钟看一次：模型是不是因为闲置被释放了，界面上跟着变
+        while True:
+            time.sleep(60)
+            if self.model and self.status.startswith("就绪"):
+                self._set_status(self._ready_text())
+
+    def warm(self):
+        """手机连上时提前把模型加载好，免得第一句纠错要等十几秒"""
+        def run():
+            try:
+                if self.settings().get("correct", True) and (self.model or self.check()):
+                    if not self._loaded_size():
+                        self._set_status("正在加载纠错模型…")
+                        self._ask("你好", [], timeout=180)
+                    self._set_status(self._ready_text())
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()
+
+    def shutdown(self):
+        """程序退出：自己开的 Ollama 关掉；用的是别人开的就只把模型移出内存"""
+        try:
+            if self.base and self.model:
+                self._call("/api/generate", {"model": self.model, "keep_alive": 0}, timeout=2)
+        except Exception:
+            pass
+        if self.proc:
+            try:
+                self.proc.terminate()
+            except Exception:
+                pass
 
     def _call(self, path, body=None, timeout=30, base=None):
         data = json.dumps(body).encode() if body is not None else None
@@ -132,7 +209,7 @@ class Corrector:
             env = dict(os.environ, OLLAMA_HOST="127.0.0.1:%d" % OWN_PORT,
                        OLLAMA_VULKAN="1", OLLAMA_IGPU_ENABLE="1")
             try:
-                subprocess.Popen([exe, "serve"], env=env, stdout=subprocess.DEVNULL,
+                self.proc = subprocess.Popen([exe, "serve"], env=env, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                  creationflags=0x08000000)  # 不弹黑窗口
                 for _ in range(40):
@@ -158,13 +235,7 @@ class Corrector:
         self.model = want if want in names else names[0]
         try:
             self._ask("你好", [], timeout=180)
-            gpu = False
-            try:
-                ps = self._call("/api/ps", timeout=3).get("models", [])
-                gpu = any(m.get("size_vram") for m in ps)
-            except Exception:
-                pass
-            self.status = "就绪（%s，%s）" % (self.model, "核显加速" if gpu else "CPU")
+            self.status = self._ready_text()
             return True
         except Exception as e:
             self.model, self.status = None, "模型加载失败：%s" % e
@@ -177,9 +248,9 @@ class Corrector:
         # 不带上文：实测带了上文模型反而容易乱改，还多花时间
         user = "输入：" + text
         r = self._call("/api/chat", {
-            # 自己开的 Ollama 一直留着模型（不然隔一会儿第一句要等十几秒）；用你的 Ollama 时 30 分钟后释放
+            # 闲置 30 分钟释放内存；手机连上时 warm() 会提前加载回来
             "model": self.model, "stream": False, "think": False,
-            "keep_alive": -1 if getattr(self, "fast", False) else "30m",
+            "keep_alive": self.IDLE,
             "options": {"temperature": 0, "num_predict": 64},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         }, timeout=timeout)
@@ -194,7 +265,8 @@ class Corrector:
             result = None
             try:
                 if self.settings().get("correct", True) and (self.model or self.check()):
-                    result = apply_fixes(text, self._ask(text, context))
+                    # 模型闲置被释放过的话要重新加载，多给点时间
+                    result = apply_fixes(text, self._ask(text, context, timeout=90))
             except Exception as e:
                 self.status = "纠错出错：%s" % e
                 self.model = None  # 下次重新检查

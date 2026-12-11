@@ -165,6 +165,8 @@ body[data-state="loading"] .mic .i-spin, body[data-state="finishing"] .mic .i-sp
 .phone-panel.linked .qr { display: none; }
 .phone-panel.linked .qr-title { color: var(--ok); }
 .phone-panel .tip { color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.6; }
+.link-btn { font-size: 11.5px; color: var(--accent-2); margin-top: 2px; padding: 2px 6px; border-radius: 6px; }
+.link-btn:hover { background: var(--accent-soft); }
 .phone-panel .fix { text-align: left; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; }
 .fix-row { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .fix-status { font-size: 11.5px; color: var(--muted); }
@@ -216,6 +218,7 @@ body[data-state="loading"] .mic .i-spin, body[data-state="finishing"] .mic .i-sp
   <div class="qr-title" id="phoneState">用 iPhone 相机扫码，自动连接</div>
   <div class="tip">手机和电脑要连同一个 WiFi。连上后，手机说话，字会实时打进电脑光标所在的输入框。</div>
   <div class="tip small" id="phoneIp"></div>
+  <button class="link-btn" id="newCode" title="旧二维码作废；已连着的手机不受影响">换配对码</button>
   <div class="fix">
     <label class="fix-row"><input type="checkbox" id="fixOn"> <b>AI 纠错</b><span class="grow"></span><span class="fix-status" id="fixStatus">检查中…</span></label>
     <div class="fix-tip">手机说话时由这台电脑识别，每句说完交给本机 Ollama 改错别字，改好后自动替换。</div>
@@ -381,6 +384,11 @@ $('clear').onclick = () => {
   if (!lines().length) return;
   document.querySelectorAll('.card').forEach(c => c.remove());
   $('empty').style.display = ''; app.toast('已清空');
+};
+$('newCode').onclick = () => {
+  if (!confirm('换一个新的配对码？\n旧二维码会作废，手机下次重连要重新扫码。')) return;
+  if (api()) api().new_code();
+  app.toast('已换新配对码，二维码已更新');
 };
 $('phoneBtn').onclick = () => $('phonePanel').classList.toggle('show');
 $('pin').onclick = () => {

@@ -320,6 +320,9 @@ class Api:
     def set_fix_settings(self, s):
         self._core.phone.set_settings(s)
 
+    def new_code(self):
+        self._core.phone.new_code()
+
     def toggle(self):
         self._core.toggle()
 
@@ -340,7 +343,12 @@ def main():
         "语音转文字", os.path.join(base_dir(), "ui.html"), js_api=Api(core),
         width=w, height=h, x=sw - w - 28, y=max(0, (sh - h) // 2 - 20),
         min_size=(340, 520), background_color="#f4f5f7", text_select=True)
-    core.window.events.closed += lambda: os._exit(0)
+    def on_closed():
+        try:
+            core.phone.shutdown()   # 关掉自己开的 Ollama，释放纠错模型占的内存
+        finally:
+            os._exit(0)
+    core.window.events.closed += on_closed
     icon = os.path.join(base_dir(), "icon.ico")  # 窗口标题栏和任务栏的图标
     try:
         webview.start(core.run_background, icon=icon if os.path.isfile(icon) else None)

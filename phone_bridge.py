@@ -29,6 +29,7 @@ import threading
 import time
 import urllib.parse
 
+import input_watch
 from phone_asr import AudioSession, Corrector, Region
 
 PORT = 47890
@@ -72,6 +73,26 @@ user32.SendInput.restype = wt.UINT
 user32.GetForegroundWindow.restype = wt.HWND
 
 
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hwndActive", wt.HWND),
+                ("hwndFocus", wt.HWND), ("hwndCapture", wt.HWND), ("hwndMenuOwner", wt.HWND),
+                ("hwndMoveSize", wt.HWND), ("hwndCaret", wt.HWND), ("rcCaret", wt.RECT)]
+
+
+user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+user32.GetGUIThreadInfo.argtypes = [wt.DWORD, ctypes.POINTER(GUITHREADINFO)]
+
+
+def focus_target():
+    """当前光标所在的输入框：(前台窗口, 有键盘焦点的控件)。
+    同一个窗口里换了输入框（比如微信从聊天框点到搜索框）也能分辨出来"""
+    fg = user32.GetForegroundWindow()
+    info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    tid = user32.GetWindowThreadProcessId(fg, None)
+    focus = info.hwndFocus if tid and user32.GetGUIThreadInfo(tid, ctypes.byref(info)) else None
+    return (fg, focus)
+
+
 def _key(vk=0, scan=0, flags=0):
     i = INPUT(type=INPUT_KEYBOARD)
     i.u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
@@ -113,14 +134,27 @@ class Typer:
 
     def __init__(self):
         self.typed = ""
-        self.hwnd = None
+        self.hwnd = None          # 实际是 focus_target() 的结果：(窗口, 输入框)
         self.lock = threading.Lock()
+        self.epoch = 0            # 真人按键/点鼠标的次数（input_watch 线程累加）
+        self.seen = 0
+
+    def user_input(self):
+        """input_watch 回调：真人动了键盘或鼠标。这里只计数，不碰锁，保证马上返回"""
+        self.epoch += 1
+
+    def interrupted(self):
+        """打了一半的字被打断了吗：真人动过键盘/鼠标，或者光标换了输入框。
+        被打断后光标可能不在原来的位置，再按原来的位置退格会删错字"""
+        moved = self.epoch != self.seen
+        self.seen = self.epoch
+        return bool(self.typed) and (moved or focus_target() != self.hwnd)
 
     def update(self, text, final):
         with self.lock:
-            hwnd = user32.GetForegroundWindow()
+            hwnd = focus_target()
             if hwnd != self.hwnd:
-                # 换了窗口：不去删别的窗口里的字，从头开始
+                # 换了输入框：不去删别处的字，从头开始
                 self.typed = ""
                 self.hwnd = hwnd
             n = 0
@@ -137,11 +171,11 @@ class Typer:
             return ok
 
     def same_window(self):
-        return user32.GetForegroundWindow() == self.hwnd
+        return focus_target() == self.hwnd
 
     def cancel(self):
         with self.lock:
-            if self.typed and user32.GetForegroundWindow() == self.hwnd:
+            if self.typed and focus_target() == self.hwnd and not self.interrupted():
                 send_inputs([x for _ in self.typed for x in _vk_press(VK["backspace"])])
             self.typed = ""
 
@@ -247,13 +281,19 @@ class PhoneBridge:
         self.code = self.cfg["code"]
         self.typer = Typer()
         self.region = Region(self.typer)
-        self.corrector = Corrector(lambda: self.cfg)
+        self.corrector = Corrector(
+            lambda: self.cfg,
+            lambda st: self.on_event("llm", st if self.cfg["correct"] else "已关闭"))
         self.client = None
         self.client_name = ""
         self.lock = threading.Lock()
         self.send_lock = threading.Lock()
         self.sid = 0
         self.context = []                      # 最近几句，给纠错当上文
+        self.code_lock = threading.Lock()
+        self.fails = []                        # 最近输错配对码的时间
+        self.locked_until = 0
+        self.text_skip = False                 # 手机识别模式：这句被你打断了，剩下的不打
 
     # ----- 纠错设置（界面调用）-----
     def settings(self):
@@ -273,6 +313,10 @@ class PhoneBridge:
             self.corrector.check()
         self.on_event("llm", self.corrector.status if self.cfg["correct"] else "已关闭")
 
+    def shutdown(self):
+        """程序退出时调用"""
+        self.corrector.shutdown()
+
     def _send(self, conn, line):
         with self.send_lock:
             try:
@@ -290,10 +334,10 @@ class PhoneBridge:
         self.sid += 1
         sid = self.sid
         fix = bool(self.cfg["correct"])
-        self.region.add_final(sid, text, settled=not fix)
+        typed = self.region.add_final(sid, text, settled=not fix)
         self._send(conn, "S F %d %s" % (sid, _escape(text)))
         self.on_event("final", {"id": sid, "text": text})
-        if fix:
+        if fix and typed:
             ctx = self.context[-2:]
 
             def done(i, new):
@@ -304,6 +348,40 @@ class PhoneBridge:
 
             self.corrector.submit(sid, text, ctx, done)
         self.context = (self.context + [text])[-5:]
+
+    # ----- 配对码防暴力猜 -----
+    MAX_FAILS, FAIL_WINDOW, LOCK_SECS = 10, 600, 300
+
+    def _check_code(self, conn, code):
+        """所有连接排队检查（同时开很多连接也只能每秒试一次）；
+        10 分钟内错 10 次就锁 5 分钟，期间谁都连不上"""
+        with self.code_lock:
+            now = time.time()
+            if now < self.locked_until:
+                left = int(self.locked_until - now + 59) // 60
+                self._send(conn, "ERR 配对码试错太多，%d 分钟后再连" % left)
+                return False
+            if code == self.code:
+                self.fails = []
+                return True
+            time.sleep(1)
+            self.fails = [t for t in self.fails if now - t < self.FAIL_WINDOW] + [now]
+            if len(self.fails) >= self.MAX_FAILS:
+                self.locked_until = now + self.LOCK_SECS
+                self.fails = []
+                self.on_event("error", "有设备连续输错配对码，已暂停连接 5 分钟。可以点“换配对码”")
+            self._send(conn, "ERR 配对码不对")
+            return False
+
+    def new_code(self):
+        """换一个配对码：旧二维码作废，已经连着的手机不受影响（下次重连要重新扫）"""
+        with self.code_lock:
+            self.cfg["code"] = "%06d" % random.SystemRandom().randint(0, 999999)
+            self.code = self.cfg["code"]
+            save_config(self.cfg)
+            self.locked_until = 0
+            self.fails = []
+        self.on_event("info", self.info())
 
     def info(self):
         ips = lan_ips()
@@ -316,6 +394,8 @@ class PhoneBridge:
         threading.Thread(target=self._serve, daemon=True).start()
         threading.Thread(target=self._watch_ips, daemon=True).start()
         threading.Thread(target=self._check_llm, daemon=True).start()  # 提前把纠错模型加载好
+        if not input_watch.start(self.typer.user_input):
+            self.on_event("error", "没能监听键盘鼠标：说话时请别动键盘鼠标，免得删错字")
 
     def _watch_ips(self):
         # 换了 WiFi、IP 变了：二维码跟着更新，手机重新扫就能连
@@ -352,9 +432,7 @@ class PhoneBridge:
             parts = first.split(" ", 2)
             if len(parts) < 2 or parts[0] != "HELLO":
                 return
-            if parts[1] != self.code:
-                time.sleep(1)  # 拖慢一个个试配对码
-                conn.sendall("ERR 配对码不对\n".encode("utf-8"))
+            if not self._check_code(conn, parts[1]):
                 return
             name = _unescape(parts[2]) if len(parts) > 2 else "iPhone"
             with self.lock:
@@ -368,6 +446,7 @@ class PhoneBridge:
             conn.sendall(("OK %s\n" % socket.gethostname()).encode("utf-8"))
             conn.settimeout(None)
             self.on_event("connected", name)
+            self.corrector.warm()   # 模型闲置被释放了的话，趁手机刚连上先加载回来
             for raw in f:
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
                 cmd, _, arg = line.partition(" ")
@@ -392,12 +471,22 @@ class PhoneBridge:
                 elif cmd == "P":
                     text = _unescape(arg)
                     self.region.reset()
-                    self.typer.update(text, final=False)
+                    if self.typer.interrupted():   # 你动了键盘鼠标：这句剩下的不打了
+                        self.typer.typed = ""
+                        self.text_skip = True
+                    if not self.text_skip:
+                        self.typer.update(text, final=False)
                     self.on_event("partial", text)
                 elif cmd == "F":
                     text = _unescape(arg)
                     self.region.reset()
-                    self.typer.update(text, final=True)
+                    if self.typer.interrupted():
+                        self.typer.typed = ""
+                        self.text_skip = True
+                    if self.text_skip:
+                        self.text_skip = False
+                    else:
+                        self.typer.update(text, final=True)
                     self.on_event("final", {"id": None, "text": text})
                 elif cmd == "X":
                     if session:
@@ -408,9 +497,11 @@ class PhoneBridge:
                     self.on_event("partial", "")
                 elif cmd == "K":
                     self.region.reset()
+                    self.text_skip = False
                     self.typer.key(arg.strip())
                 elif cmd == "D" and arg.strip().isdigit():
                     self.region.reset()
+                    self.text_skip = False
                     self.typer.backspace(int(arg))
                 elif cmd == "PING":
                     self._send(conn, "PONG")
