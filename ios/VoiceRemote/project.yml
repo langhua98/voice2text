@@ -16,6 +16,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon        # Sources/Assets.xcassets 里的图标
         # DEVELOPMENT_TEAM: XXXXXXXXXX                     # 填你的 Team ID，或在 Xcode 里选
     info:
       path: Sources/Info.plist
