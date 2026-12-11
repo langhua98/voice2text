@@ -160,7 +160,12 @@ struct ContentView: View {
         recorder.onChunk = { pcm in link.audio(pcm) }
         recorder.onStop = { link.audioStop() }
         link.onMessage = { m in handleServer(m) }
-        link.autoConnect()   // 上次扫过码的，直接连
+        // 上次扫过码的，直接连，而且直接进说话页（顶部显示「连接中…」），电脑晚点开也会自己连上，不用再扫
+        if link.hasSaved {
+            everConnected = true
+            if pcName.isEmpty { pcName = link.savedName }
+        }
+        link.autoConnect()
         checkClipboard()
     }
 

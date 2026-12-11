@@ -64,8 +64,20 @@ final class Link: ObservableObject {
     private var pingTimer: Timer?
     private var attemptTimeout: DispatchWorkItem?
     private var wantConnected = false
+    private var lastRx = Date()        // 最后一次收到电脑消息的时间（判断连接是不是已经死了）
+    private var retryWork: DispatchWorkItem?
+
+    // 电脑换了 IP 时在局域网里找它
+    private var scanning = false
+    private var lastScan = Date.distantPast
+    private var probes: [NWConnection] = []
+    private var fromScan: Set<String> = []   // 扫出来、还没验证过配对码的 IP
 
     var isConnected: Bool { if case .connected = state { return true } else { return false } }
+    /// 手机里存着配对过的电脑
+    var hasSaved: Bool { loadSaved() != nil }
+    /// 存着的电脑名
+    var savedName: String { UserDefaults.standard.string(forKey: Key.name) ?? "" }
     /// 还记着这台电脑、正在（重新）连：说话页顶部显示「连接中…」
     var reconnecting: Bool { wantConnected && !isConnected }
 
@@ -116,15 +128,24 @@ final class Link: ObservableObject {
         start(t)
     }
 
-    /// 从后台回来：断了就重连
+    /// 从后台回来：没连着就马上重连；看着连着但可能早断了（电脑关过、睡过），发个 PING 试一下
     func resume() {
-        if wantConnected, !isConnected, conn == nil, let t = target { start(t) }
+        guard wantConnected else {
+            autoConnect()
+            return
+        }
+        if !isConnected {
+            if !scanning, let t = target { start(t) }
+        } else if Date().timeIntervalSince(lastRx) > 4 {
+            write("PING")   // 电脑会回 PONG；收不到的话 ping 定时器会判定断线并重连
+        }
     }
 
     /// 断开并忘掉这台电脑，回到扫码页
     func disconnect() {
         wantConnected = false
         clearSaved()
+        stopScan()
         close()
         target = nil
         state = .idle
@@ -132,8 +153,10 @@ final class Link: ObservableObject {
 
     /// 从第一个 IP 开始逐个试
     private func start(_ t: Target) {
+        stopScan()
         close()
         target = t
+        fromScan = []
         wantConnected = true
         hostIndex = 0
         state = .connecting
@@ -159,7 +182,7 @@ final class Link: ObservableObject {
                 self.write("HELLO \(t.code) \(Link.escape(UIDevice.current.name))")
                 self.receive(on: c)
             case .failed, .waiting:
-                self.attemptFailed()
+                if self.isConnected { self.lost() } else { self.attemptFailed() }
             default:
                 break
             }
@@ -184,7 +207,12 @@ final class Link: ObservableObject {
             tryHost()
             return
         }
-        state = .failed(Link.unreachable)
+        // 记着的 IP 都连不上：可能电脑换了 IP，在局域网里找一找（最多 20 秒找一次）
+        if !scanning, Date().timeIntervalSince(lastScan) > 20 {
+            startScan()
+            return
+        }
+        if !scanning { state = .failed(Link.unreachable) }
         scheduleRetry()
     }
 
@@ -196,15 +224,126 @@ final class Link: ObservableObject {
         scheduleRetry()
     }
 
-    private func scheduleRetry() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.wantConnected, self.conn == nil, self.target != nil else { return }
+    private func scheduleRetry(after delay: Double = 2) {
+        retryWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, self.wantConnected, !self.isConnected, !self.scanning,
+                  self.conn == nil, self.target != nil else { return }
             self.hostIndex = 0
             self.tryHost()   // 失败原因先留在界面上，连上了再换成「已连接」
         }
+        retryWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+
+    // MARK: 在局域网里找电脑（电脑 IP 变了，不用重新扫码）
+    /// 本机 WiFi 的 IPv4 地址和子网掩码（主机字节序）
+    private static func wifiAddress() -> (ip: UInt32, mask: UInt32)? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        for p in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let a = p.pointee
+            guard let sa = a.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET), let nm = a.ifa_netmask,
+                  String(cString: a.ifa_name) == "en0" else { continue }
+            let ip = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            let mask = nm.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
+            return (ip, mask)
+        }
+        return nil
+    }
+
+    private static func ipString(_ v: UInt32) -> String {
+        "\(v >> 24 & 255).\(v >> 16 & 255).\(v >> 8 & 255).\(v & 255)"
+    }
+
+    /// 同一网段里所有开着这个端口的机器都找出来，再逐个用配对码验证（配对码对了才算是这台电脑）
+    private func startScan() {
+        guard let t = target, let me = Link.wifiAddress(),
+              let port = NWEndpoint.Port(rawValue: t.port) else {
+            state = .failed(Link.unreachable)
+            scheduleRetry()
+            return
+        }
+        lastScan = Date()
+        scanning = true
+        state = .failed("正在局域网里找电脑…")
+        // 网段太大时只扫手机所在的那 /24 段
+        let mask = max(me.mask, 0xFFFF_FF00)
+        let net = me.ip & mask
+        let count = Int(~mask)   // 不含网络地址和广播地址：1...count-1
+        var pending = (1..<max(count, 1)).map { net | UInt32($0) }.filter { $0 != me.ip }.map(Link.ipString)
+        pending.removeAll { t.hosts.contains($0) }   // 记着的刚试过了
+        var found: [String] = []
+        var running = 0
+
+        func finish() {
+            guard scanning else { return }
+            scanning = false
+            stopScan()
+            guard wantConnected, var t2 = target else { return }
+            let fresh = found.filter { !t2.hosts.contains($0) }
+            if fresh.isEmpty {
+                state = .failed(Link.unreachable)
+                scheduleRetry()
+                return
+            }
+            hostIndex = t2.hosts.count
+            t2.hosts += fresh
+            fromScan.formUnion(fresh)
+            target = t2
+            tryHost()
+        }
+
+        func launchNext() {
+            guard scanning else { return }
+            if pending.isEmpty {
+                if running == 0 { finish() }
+                return
+            }
+            let host = pending.removeFirst()
+            running += 1
+            let params = NWParameters.tcp
+            if let tcp = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options {
+                tcp.connectionTimeout = 1
+            }
+            let c = NWConnection(to: .hostPort(host: NWEndpoint.Host(host), port: port), using: params)
+            var done = false
+            let end: (Bool) -> Void = { [weak self, weak c] ok in
+                guard let self, !done else { return }
+                done = true
+                if ok { found.append(host) }
+                c?.cancel()
+                self.probes.removeAll { $0 === c }
+                running -= 1
+                launchNext()
+            }
+            c.stateUpdateHandler = { st in
+                switch st {
+                case .ready: end(true)
+                case .failed, .waiting, .cancelled: end(false)
+                default: break
+                }
+            }
+            probes.append(c)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { end(false) }
+            c.start(queue: .main)
+        }
+
+        for _ in 0..<48 { launchNext() }
+        if running == 0 { finish() }
+    }
+
+    private func stopScan() {
+        let ps = probes
+        probes = []
+        scanning = false
+        for p in ps { p.cancel() }
     }
 
     private func close() {
+        retryWork?.cancel()
+        retryWork = nil
         attemptTimeout?.cancel()
         attemptTimeout = nil
         pingTimer?.invalidate()
@@ -217,7 +356,7 @@ final class Link: ObservableObject {
     private func receive(on c: NWConnection) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, done, err in
             guard let self, c === self.conn else { return }
-            if let data { self.buffer.append(data); self.readLines() }
+            if let data { self.lastRx = Date(); self.buffer.append(data); self.readLines() }
             guard c === self.conn else { return }   // readLines 里可能已经关掉了
             if done || err != nil {
                 if self.isConnected { self.lost() } else { self.attemptFailed() }
@@ -237,26 +376,50 @@ final class Link: ObservableObject {
             } else if line.hasPrefix("OK") {
                 attemptTimeout?.cancel()
                 attemptTimeout = nil
-                // 连上的这个 IP 放到最前面，下次先试它
-                if var t = target, hostIndex > 0, hostIndex < t.hosts.count {
-                    t.hosts.insert(t.hosts.remove(at: hostIndex), at: 0)
+                let name = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                // 连上的这个 IP 放到最前面，下次先试它；电脑名也更新一下。扫出来的 IP 验证过了，记下来
+                if var t = target, hostIndex < t.hosts.count {
+                    let h = t.hosts[hostIndex]
+                    t.hosts.removeAll { $0 == h || fromScan.contains($0) }
+                    t.hosts.insert(h, at: 0)
+                    t.hosts = Array(t.hosts.prefix(6))
+                    if !name.isEmpty { t.name = name }
                     hostIndex = 0
+                    fromScan = []
                     target = t
                     save(t)
                 }
-                let name = String(line.dropFirst(2)).trimmingCharacters(in: .whitespaces)
                 state = .connected(name.isEmpty ? (target?.name ?? "电脑") : name)
+                lastRx = Date()
                 pingTimer?.invalidate()
                 pingTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-                    self?.write("PING")
+                    guard let self else { return }
+                    // 电脑每次都回 PONG：15 秒什么都没收到，说明连接已经断了（电脑关了/睡了/换网了）
+                    if Date().timeIntervalSince(self.lastRx) > 15 {
+                        self.lost()
+                        return
+                    }
+                    self.write("PING")
                 }
             } else if line.hasPrefix("ERR") {
-                // 配对码不对等：忘掉这台电脑，回扫码页重新扫
+                let why = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+                if let t = target, hostIndex < t.hosts.count, fromScan.contains(t.hosts[hostIndex]) {
+                    // 局域网里找到的另一台电脑（配对码对不上）：不是它，试下一个，不能因此忘掉自己的电脑
+                    attemptFailed()
+                    return
+                }
+                if why.contains("试错太多") {
+                    // 被别的设备猜码连累锁住了：配对信息还是对的，等一会儿再连
+                    close()
+                    state = .failed(why)
+                    scheduleRetry(after: 60)
+                    return
+                }
+                // 配对码真的不对（电脑上点了“换配对码”）：忘掉这台电脑，回扫码页重新扫
                 wantConnected = false
                 clearSaved()
                 close()
                 target = nil
-                let why = String(line.dropFirst(3)).trimmingCharacters(in: .whitespaces)
                 state = .failed(why.isEmpty ? "配对码不对，请重新扫码" : why)
                 return
             }

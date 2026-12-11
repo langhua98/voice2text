@@ -205,10 +205,16 @@ DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": []}
 
 def load_config():
     """配对码 + 纠错设置，存在 %APPDATA%\\voice2text\\phone.json"""
-    try:
-        with open(_config_path(), encoding="utf-8") as f:
-            cfg = json.load(f)
-    except Exception:
+    cfg = {}
+    for p in (_config_path(), _config_path() + ".tmp"):   # 主文件坏了，试试上次没替换完的临时文件
+        try:
+            with open(p, encoding="utf-8") as f:
+                cfg = json.load(f)
+            if isinstance(cfg, dict) and cfg.get("code"):
+                break
+        except Exception:
+            cfg = {}
+    if not isinstance(cfg, dict):
         cfg = {}
     for k, v in DEFAULTS.items():
         cfg.setdefault(k, v)
@@ -220,8 +226,15 @@ def load_config():
 
 
 def save_config(cfg):
-    with open(_config_path(), "w", encoding="utf-8") as f:
+    """先写临时文件再替换：写到一半程序被关掉也不会把文件写坏。
+    文件坏了会重新生成配对码，所有配对过的手机就都得重新扫码"""
+    path = _config_path()
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def _escape(s):
