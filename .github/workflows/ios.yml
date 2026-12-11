@@ -1,0 +1,156 @@
+# 在 GitHub 的云端 Mac 上编译 iPhone App
+# - 没配证书：只检查代码能不能编译过（不出 IPA）
+# - 配了证书（见 ios/签名说明.md）：出签名好的 IPA，在 Actions 页面下载
+# - 再配了 App Store Connect API Key：自动传到 TestFlight，手机上用 TestFlight 安装
+name: iOS 编译
+
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 发 Release 用
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      PROJ_DIR: ios/VoiceRemote
+      HAS_CERT: ${{ secrets.BUILD_CERTIFICATE_BASE64 != '' }}
+      HAS_ASC: ${{ secrets.ASC_KEY_P8_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成 Xcode 工程
+        working-directory: ${{ env.PROJ_DIR }}
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: 编译（不签名）
+        working-directory: ${{ env.PROJ_DIR }}
+        run: |
+          xcodebuild build -project VoiceRemote.xcodeproj -scheme VoiceRemote \
+            -sdk iphoneos -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath $RUNNER_TEMP/dd \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" | tail -n 60
+          exit ${PIPESTATUS[0]}
+
+      - name: 打包未签名 IPA
+        run: |
+          APP=$(find $RUNNER_TEMP/dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          test -n "$APP"
+          mkdir -p $RUNNER_TEMP/unsigned/Payload
+          cp -R "$APP" $RUNNER_TEMP/unsigned/Payload/
+          cd $RUNNER_TEMP/unsigned && zip -qry VoiceRemote-unsigned.ipa Payload
+          ls -la $RUNNER_TEMP/unsigned/VoiceRemote-unsigned.ipa
+
+      - name: 上传未签名 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceRemote-unsigned-${{ github.run_number }}
+          path: ${{ runner.temp }}/unsigned/VoiceRemote-unsigned.ipa
+
+      - name: 发到 Release（固定下载链接）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=build-${{ github.run_number }}
+          gh release create $TAG $RUNNER_TEMP/unsigned/VoiceRemote-unsigned.ipa \
+            --repo ${{ github.repository }} --target ${{ github.sha }} \
+            --title "iOS 未签名 #${{ github.run_number }}" --notes "未签名 IPA，需要自己签名后安装" --prerelease
+          echo "直链: https://github.com/${{ github.repository }}/releases/download/$TAG/VoiceRemote-unsigned.ipa"
+
+      - name: 导入证书和描述文件
+        if: env.HAS_CERT == 'true'
+        env:
+          CERT_B64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          PROFILE_B64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+        run: |
+          KC=$RUNNER_TEMP/build.keychain-db
+          KC_PW=$(uuidgen)
+          echo "$CERT_B64" | base64 --decode > $RUNNER_TEMP/cert.p12
+          echo "$PROFILE_B64" | base64 --decode > $RUNNER_TEMP/app.mobileprovision
+          security create-keychain -p "$KC_PW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PW" "$KC"
+          security import $RUNNER_TEMP/cert.p12 -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PW" "$KC"
+          security list-keychain -d user -s "$KC"
+
+          # 从描述文件里读出 UUID、Team、Bundle ID、类型，不用手动填
+          security cms -D -i $RUNNER_TEMP/app.mobileprovision > $RUNNER_TEMP/profile.plist
+          P=$RUNNER_TEMP/profile.plist
+          UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' $P)
+          TEAM=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' $P)
+          APPID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' $P)
+          BUNDLE=${APPID#*.}
+          if /usr/libexec/PlistBuddy -c 'Print :Entitlements:get-task-allow' $P | grep -q true; then
+            METHOD=development; IDENTITY="Apple Development"
+          elif /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' $P >/dev/null 2>&1; then
+            METHOD=ad-hoc; IDENTITY="Apple Distribution"
+          else
+            METHOD=app-store; IDENTITY="Apple Distribution"
+          fi
+          for d in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$d"; cp $RUNNER_TEMP/app.mobileprovision "$d/$UUID.mobileprovision"
+          done
+          echo "描述文件: $UUID  Team: $TEAM  Bundle: $BUNDLE  类型: $METHOD"
+          { echo "PROFILE_UUID=$UUID"; echo "TEAM_ID=$TEAM"; echo "BUNDLE_ID=$BUNDLE";
+            echo "EXPORT_METHOD=$METHOD"; echo "SIGN_IDENTITY=$IDENTITY"; } >> $GITHUB_ENV
+
+      - name: 签名打包 IPA
+        if: env.HAS_CERT == 'true'
+        working-directory: ${{ env.PROJ_DIR }}
+        run: |
+          BUILD_NO=${{ github.run_number }}
+          xcodebuild archive -project VoiceRemote.xcodeproj -scheme VoiceRemote \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath $RUNNER_TEMP/VoiceRemote.xcarchive \
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=$TEAM_ID \
+            CODE_SIGN_IDENTITY="$SIGN_IDENTITY" PROVISIONING_PROFILE_SPECIFIER=$PROFILE_UUID \
+            PRODUCT_BUNDLE_IDENTIFIER=$BUNDLE_ID CURRENT_PROJECT_VERSION=$BUILD_NO | tail -n 40
+          test ${PIPESTATUS[0]} -eq 0
+
+          cat > $RUNNER_TEMP/export.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>$EXPORT_METHOD</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>$SIGN_IDENTITY</string>
+            <key>provisioningProfiles</key><dict><key>$BUNDLE_ID</key><string>$PROFILE_UUID</string></dict>
+            <key>uploadSymbols</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath $RUNNER_TEMP/VoiceRemote.xcarchive \
+            -exportOptionsPlist $RUNNER_TEMP/export.plist -exportPath $RUNNER_TEMP/out
+          ls -la $RUNNER_TEMP/out
+
+      - name: 上传 IPA（在本次运行页面底部下载）
+        if: env.HAS_CERT == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceRemote-ipa-${{ github.run_number }}
+          path: ${{ runner.temp }}/out/*.ipa
+
+      - name: 传到 TestFlight
+        if: env.HAS_CERT == 'true' && env.HAS_ASC == 'true' && env.EXPORT_METHOD == 'app-store'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo "$ASC_KEY_P8_BASE64" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8
+          xcrun altool --upload-app -t ios -f $RUNNER_TEMP/out/*.ipa \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+
+      - name: 清理钥匙串
+        if: always() && env.HAS_CERT == 'true'
+        run: security delete-keychain $RUNNER_TEMP/build.keychain-db || true

@@ -1,0 +1,298 @@
+"""手机语音输入：iPhone 在局域网里把识别出的文字实时发过来，这里把字打到电脑当前的输入框。
+
+协议（TCP，UTF-8，一行一条，文字里的换行写成 \\n，反斜杠写成 \\\\）：
+  手机 -> 电脑
+    HELLO <配对码> <手机名>   第一条必须是它，电脑回 OK <电脑名> 或 ERR <原因>
+    P <文字>                  这句话目前识别到的全部文字（会不断变化）
+    F <文字>                  这句话说完了，最终文字
+    X                         撤掉这句话已经打上去的字
+    K enter|backspace|space|tab
+    D <n>                     连按 n 次退格（手机上"撤销上一句"用）
+    PING                     电脑回 PONG
+"""
+import ctypes
+import ctypes.wintypes as wt
+import json
+import os
+import random
+import socket
+import threading
+
+PORT = 47890
+SERVICE_TYPE = "_voice2text._tcp.local."
+
+# ---------- 往当前窗口打字 ----------
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+VK = {"enter": 0x0D, "backspace": 0x08, "space": 0x20, "tab": 0x09}
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD),
+                ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+
+class _U(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT), ("hi", HARDWAREINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.SendInput.argtypes = [wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int]
+user32.SendInput.restype = wt.UINT
+user32.GetForegroundWindow.restype = wt.HWND
+
+
+def _key(vk=0, scan=0, flags=0):
+    i = INPUT(type=INPUT_KEYBOARD)
+    i.u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+    return i
+
+
+def _vk_press(vk):
+    return [_key(vk=vk), _key(vk=vk, flags=KEYEVENTF_KEYUP)]
+
+
+def _char_press(ch):
+    if ch == "\n":
+        return _vk_press(VK["enter"])
+    data = ch.encode("utf-16-le")  # 超出 BMP 的字（如 emoji）要拆成两个 UTF-16 单元
+    out = []
+    for k in range(0, len(data), 2):
+        unit = int.from_bytes(data[k:k + 2], "little")
+        out += [_key(scan=unit, flags=KEYEVENTF_UNICODE),
+                _key(scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]
+    return out
+
+
+def send_inputs(items):
+    if not items:
+        return True
+    arr = (INPUT * len(items))(*items)
+    return user32.SendInput(len(items), arr, ctypes.sizeof(INPUT)) == len(items)
+
+
+class Typer:
+    """记住这句话已经打了哪些字。新结果到了只改不同的部分：多出来的退格删掉，再补上新的。"""
+
+    def __init__(self):
+        self.typed = ""
+        self.hwnd = None
+        self.lock = threading.Lock()
+
+    def update(self, text, final):
+        with self.lock:
+            hwnd = user32.GetForegroundWindow()
+            if hwnd != self.hwnd:
+                # 换了窗口：不去删别的窗口里的字，从头开始
+                self.typed = ""
+                self.hwnd = hwnd
+            n = 0
+            m = min(len(self.typed), len(text))
+            while n < m and self.typed[n] == text[n]:
+                n += 1
+            items = []
+            for _ in range(len(self.typed) - n):
+                items += _vk_press(VK["backspace"])
+            for ch in text[n:]:
+                items += _char_press(ch)
+            ok = send_inputs(items)
+            self.typed = "" if final else text
+            return ok
+
+    def cancel(self):
+        with self.lock:
+            if self.typed and user32.GetForegroundWindow() == self.hwnd:
+                send_inputs([x for _ in self.typed for x in _vk_press(VK["backspace"])])
+            self.typed = ""
+
+    def key(self, name):
+        with self.lock:
+            self.typed = ""  # 按了别的键，这句话就算结束了
+            if name in VK:
+                send_inputs(_vk_press(VK[name]))
+
+    def backspace(self, n):
+        with self.lock:
+            self.typed = ""
+            send_inputs([x for _ in range(max(0, min(n, 1000))) for x in _vk_press(VK["backspace"])])
+
+
+# ---------- 配对码、本机地址 ----------
+def _config_path():
+    d = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "voice2text")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "phone.json")
+
+
+def load_pair_code():
+    p = _config_path()
+    try:
+        with open(p, encoding="utf-8") as f:
+            code = json.load(f)["code"]
+            if len(code) == 6 and code.isdigit():
+                return code
+    except Exception:
+        pass
+    code = "%06d" % random.SystemRandom().randint(0, 999999)
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump({"code": code}, f)
+    return code
+
+
+def lan_ips():
+    ips = []
+    try:  # 走默认路由的那块网卡排第一（不会真的发包）
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ips.append(s.getsockname()[0])
+        s.close()
+    except Exception:
+        pass
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip not in ips and not ip.startswith(("127.", "169.254.")):
+                ips.append(ip)
+    except Exception:
+        pass
+    return ips
+
+
+def _unescape(s):
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            out.append("\n" if s[i + 1] == "n" else s[i + 1])
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+# ---------- 服务 ----------
+class PhoneBridge:
+    """on_event(kind, data) 把状态告诉界面：
+    ('listening', {...}) ('connected', 手机名) ('disconnected', 手机名)
+    ('partial', 文字) ('final', 文字) ('error', 说明)"""
+
+    def __init__(self, on_event):
+        self.on_event = on_event
+        self.code = load_pair_code()
+        self.typer = Typer()
+        self.client = None
+        self.client_name = ""
+        self.zc = None
+        self.lock = threading.Lock()
+
+    def info(self):
+        return {"code": self.code, "ips": lan_ips(), "port": PORT,
+                "host": socket.gethostname(), "phone": self.client_name if self.client else ""}
+
+    def start(self):
+        threading.Thread(target=self._serve, daemon=True).start()
+        threading.Thread(target=self._advertise, daemon=True).start()
+
+    def _advertise(self):
+        # 用 Bonjour 广播自己，iPhone 打开 App 就能自动看到这台电脑
+        try:
+            from zeroconf import IPVersion, ServiceInfo, Zeroconf
+            ips = lan_ips()
+            host = socket.gethostname()
+            info = ServiceInfo(
+                SERVICE_TYPE, f"{host}.{SERVICE_TYPE}",
+                addresses=[socket.inet_aton(ip) for ip in ips], port=PORT,
+                # 主机名可能是中文，局域网域名只用英文数字
+                properties={"v": "1"}, server="v2t-%s.local." % host.encode("utf-8").hex()[:16])
+            self.zc = Zeroconf(ip_version=IPVersion.V4Only)
+            self.zc.register_service(info, allow_name_change=True)
+        except Exception as e:
+            self.on_event("error", "自动发现没开起来，手机上手动输入电脑 IP 也能用（%s）" % e)
+
+    def _serve(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            srv.bind(("0.0.0.0", PORT))
+        except OSError:
+            self.on_event("error", "端口 %d 被占用，是不是已经开了一个？" % PORT)
+            return
+        srv.listen(4)
+        self.on_event("listening", self.info())
+        while True:
+            conn, addr = srv.accept()
+            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+
+    def _handle(self, conn):
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        conn.settimeout(10)  # 配对前 10 秒内必须说 HELLO
+        f = conn.makefile("rb")
+        name = ""
+        try:
+            first = f.readline().decode("utf-8", "replace").rstrip("\r\n")
+            parts = first.split(" ", 2)
+            if len(parts) < 2 or parts[0] != "HELLO":
+                return
+            if parts[1] != self.code:
+                conn.sendall("ERR 配对码不对\n".encode("utf-8"))
+                return
+            name = _unescape(parts[2]) if len(parts) > 2 else "iPhone"
+            with self.lock:
+                old = self.client
+                self.client, self.client_name = conn, name
+            if old:  # 只保留一部手机
+                try:
+                    old.close()
+                except Exception:
+                    pass
+            conn.sendall(("OK %s\n" % socket.gethostname()).encode("utf-8"))
+            conn.settimeout(None)
+            self.on_event("connected", name)
+            for raw in f:
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                cmd, _, arg = line.partition(" ")
+                if cmd == "P":
+                    text = _unescape(arg)
+                    self.typer.update(text, final=False)
+                    self.on_event("partial", text)
+                elif cmd == "F":
+                    text = _unescape(arg)
+                    self.typer.update(text, final=True)
+                    self.on_event("final", text)
+                elif cmd == "X":
+                    self.typer.cancel()
+                    self.on_event("partial", "")
+                elif cmd == "K":
+                    self.typer.key(arg.strip())
+                elif cmd == "D" and arg.strip().isdigit():
+                    self.typer.backspace(int(arg))
+                elif cmd == "PING":
+                    conn.sendall(b"PONG\n")
+        except (OSError, ValueError):
+            pass
+        finally:
+            with self.lock:
+                mine = self.client is conn
+                if mine:
+                    self.client, self.client_name = None, ""
+            try:
+                conn.close()
+            except Exception:
+                pass
+            if mine and name:
+                self.typer.typed = ""
+                self.on_event("disconnected", name)

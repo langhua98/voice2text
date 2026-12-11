@@ -1,0 +1,20 @@
+# 模型太大（239MB）传不上 GitHub，本地留着就行
+models/
+.venv/
+build/
+dist/
+dist_backup_*/
+__pycache__/
+*.pyc
+
+# 签名材料绝对不能进仓库
+ios/signing/
+*.p12
+*.key
+*.cer
+*.mobileprovision
+*.p8
+
+# XcodeGen 生成的东西
+ios/VoiceRemote/*.xcodeproj
+ios/VoiceRemote/Sources/Info.plist
