@@ -49,6 +49,8 @@ jobs:
           ls -la $RUNNER_TEMP/unsigned/VoiceRemote-unsigned.ipa
 
       - name: 上传未签名 IPA
+        # 账号的 Artifact 存储配额满了会失败；不影响下面发 Release，所以不让它卡住
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: VoiceRemote-unsigned-${{ github.run_number }}
