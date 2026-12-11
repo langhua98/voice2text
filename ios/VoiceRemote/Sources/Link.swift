@@ -66,6 +66,8 @@ final class Link: ObservableObject {
     private var wantConnected = false
 
     var isConnected: Bool { if case .connected = state { return true } else { return false } }
+    /// 还记着这台电脑、正在（重新）连：说话页顶部显示「连接中…」
+    var reconnecting: Bool { wantConnected && !isConnected }
 
     // MARK: 保存的电脑信息
     private enum Key {

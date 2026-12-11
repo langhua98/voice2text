@@ -4,7 +4,9 @@ import UIKit
 @main
 struct VoiceRemoteApp: App {
     var body: some Scene {
-        WindowGroup { ContentView() }
+        WindowGroup {
+            ContentView().preferredColorScheme(.dark)
+        }
     }
 }
 
@@ -16,79 +18,96 @@ struct Line: Identifiable, Codable, Equatable {
     var fixed: Bool? = nil     // 被 AI 纠错过
 }
 
+/// 配色：颜色只用来表示状态，按钮都是石墨灰
+enum Palette {
+    static let bg = Color(red: 0.04, green: 0.04, blue: 0.05)
+    static let blue = Color(red: 0.04, green: 0.52, blue: 1.0)     // 待识别
+    static let red = Color(red: 1.0, green: 0.27, blue: 0.23)      // 识别中
+    static let green = Color(red: 0.19, green: 0.82, blue: 0.35)   // 已发送
+    static let yellow = Color(red: 1.0, green: 0.84, blue: 0.04)   // 已纠正
+    static let sec = Color(red: 0.92, green: 0.92, blue: 0.96).opacity(0.6)
+}
+
+/// 说话板和输入框的三种状态：蓝 待识别 / 红 识别中 / 绿 已发送
+enum TalkState { case ready, listening, sent }
+
 struct ContentView: View {
     @StateObject private var link = Link()
     @StateObject private var speech = Speech()          // 手机识别（苹果语音识别，备用）
     @StateObject private var recorder = Recorder()      // 电脑识别：只收音发给电脑
     @AppStorage("engine") private var engine = "pc"     // pc = 电脑识别（默认）；phone = 手机识别
-    @State private var pcCurrent = ""                   // 电脑识别时正在说的这句（S P）
-    @State private var serverError: String?             // 电脑发来的出错提示（S E）
-    @State private var flashIDs: Set<UUID> = []         // 刚被 AI 纠错的句子，短暂高亮
     @AppStorage("realtime") private var realtime = true
     @AppStorage("onDevice") private var onDevice = true
     @AppStorage("silence") private var silence = 1.0     // 停顿多少秒算一句话说完
-    @State private var showSettings = false
-    @State private var history: [Line] = ContentView.loadHistory()
-    @State private var showScanner = false
-    @State private var confirmDisconnect = false
+    @AppStorage("clipSeen") private var clipSeen = -1    // 这次剪贴板内容已经处理过（发过 / 关掉 / 自己复制的）
     @Environment(\.scenePhase) private var phase
 
-    // 下方输入框
-    @State private var draft = ""
-    @State private var editingID: UUID?          // 正在改的那句（只有最后一句能在电脑上直接替换）
-    @FocusState private var inputFocused: Bool
-    /// 最后一句后面电脑上没再按过键，改它时可以退格替换
-    @State private var tailIntact = false
+    @State private var history: [Line] = ContentView.loadHistory()
+    @State private var pcCurrent = ""                   // 电脑识别时正在说的这句（S P）
+    @State private var serverError: String?             // 电脑发来的出错提示（S E）
+    @State private var flashIDs: Set<UUID> = []         // 刚被 AI 纠错的句子，短暂高亮
+    @State private var pcName = ""
+    @State private var everConnected = false            // 这次打开后连上过：断线时留在说话页显示「连接中…」
+    @State private var showSettings = false
+    @State private var showScanner = false
+    @State private var confirmDisconnect = false
     @State private var toast: String?
 
+    // 状态颜色
+    @State private var lastSent = ""                    // 刚打到电脑上的这句（绿色时显示）
+    @State private var showSent = false
+    @State private var sentToken = 0
+    @State private var awaiting = false                 // 松开后等电脑给出这句的最后结果
+
+    // 说话板：按住说话、松开结束；轻点一直听，再点结束
+    @State private var pressStart: Date?
+    @State private var pressWasRunning = false
+
+    // 历史：点一下选中并复制
+    @State private var selectedID: UUID?
+
+    // 输入框打字：打的字实时同步到电脑
+    @State private var typing = false
+    @State private var draft = ""
+    @State private var synced = ""                      // 已经打到电脑上的这段
+    @State private var editingID: UUID?                 // 正在改的那句（只有最后一句能改）
+    /// 最后一句后面电脑上没再按过键，改它时可以退格替换
+    @State private var tailIntact = false
+
+    // 手机剪贴板有新内容
+    @State private var clipAvailable = false
+
     var body: some View {
-        NavigationStack {
-            Group {
-                if link.isConnected { talkView } else { connectView }
-            }
-            .tint(.indigo)
-            .navigationTitle("语音输入到电脑")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if case let .connected(pc) = link.state {
-                    ToolbarItem(placement: .principal) {
-                        VStack(spacing: 1) {
-                            Text("语音输入到电脑").font(.headline)
-                            HStack(spacing: 5) {
-                                Circle().fill(.green).frame(width: 6, height: 6)
-                                Text(pc).font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                if link.isConnected {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        Button { showSettings = true } label: { Image(systemName: "gearshape") }
-                            .accessibilityLabel("设置")
-                    }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("断开") { confirmDisconnect = true }
-                    }
-                }
-            }
-            .sheet(isPresented: $showSettings) { settingsView }
-            .confirmationDialog("断开后要重新扫码才能连上", isPresented: $confirmDisconnect, titleVisibility: .visible) {
-                Button("断开", role: .destructive) { stopMic(); link.disconnect() }
-                Button("取消", role: .cancel) {}
-            }
+        ZStack {
+            Palette.bg.ignoresSafeArea()
+            if showTalk { talkView } else { connectView }
         }
         .overlay(alignment: .top) {
             if let toast {
-                Text(toast)
-                    .font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.top, 60)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark").foregroundStyle(Palette.green)
+                    Text(toast)
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(Capsule().fill(Color(white: 0.18)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.1)))
+                .shadow(color: .black.opacity(0.5), radius: 12, y: 8)
+                .padding(.top, 58)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.2), value: toast)
+        .sheet(isPresented: $showSettings) { settingsView }
+        .confirmationDialog("断开后要重新扫码才能连上", isPresented: $confirmDisconnect, titleVisibility: .visible) {
+            Button("断开", role: .destructive) {
+                stopMic()
+                everConnected = false
+                link.disconnect()
+            }
+            Button("取消", role: .cancel) {}
+        }
         .onAppear(perform: setup)
         .onOpenURL { url in   // 用系统相机扫码打开 App
             stopMic()
@@ -96,17 +115,29 @@ struct ContentView: View {
             link.connect(url: url)
         }
         .onChange(of: phase) { p in
-            if p == .active { link.resume() }
+            if p == .active { link.resume(); checkClipboard() }
             if p == .background { stopMic() }   // 进后台苹果不让继续录音
         }
-        .onChange(of: link.isConnected) { ok in
-            if !ok { stopMic(); pcCurrent = ""; inputFocused = false }
+        .onChange(of: link.state) { s in
+            if case let .connected(name) = s {
+                pcName = name
+                everConnected = true
+                checkClipboard()
+            } else {
+                stopMic()
+                pcCurrent = ""
+                awaiting = false
+                finishTyping()
+            }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in checkClipboard() }
         .onChange(of: onDevice) { v in speech.preferOnDevice = v }
         .onChange(of: silence) { v in speech.silence = v }
         .onChange(of: engine) { _ in stopMic(); pcCurrent = ""; serverError = nil }
         .onChange(of: history) { h in ContentView.saveHistory(h) }
     }
+
+    private var showTalk: Bool { link.isConnected || (everConnected && link.reconnecting) }
 
     private func setup() {
         speech.preferOnDevice = onDevice
@@ -118,6 +149,7 @@ struct ContentView: View {
             link.final(t)
             history.append(Line(text: t))
             tailIntact = true
+            markSent(t)
         }
         // 电脑识别：声音发给电脑，电脑回识别结果
         recorder.onStart = { serverError = nil; link.audioStart() }
@@ -125,6 +157,7 @@ struct ContentView: View {
         recorder.onStop = { link.audioStop() }
         link.onMessage = { m in handleServer(m) }
         link.autoConnect()   // 上次扫过码的，直接连
+        checkClipboard()
     }
 
     // MARK: 连接页（扫码）
@@ -132,33 +165,38 @@ struct ContentView: View {
         VStack(spacing: 20) {
             Spacer()
             Image(systemName: "qrcode.viewfinder")
-                .font(.system(size: 80))
-                .foregroundStyle(.indigo)
+                .font(.system(size: 80, weight: .light))
+                .foregroundStyle(Palette.blue)
             Text("在电脑的「语音转文字」窗口点右上角手机图标，会显示一个二维码")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.sec)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
 
             Button { showScanner = true } label: {
                 Label("扫码连接", systemImage: "qrcode.viewfinder")
-                    .font(.title2.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: 64)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 60)
+                    .background(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(LinearGradient(colors: [Color(red: 0.18, green: 0.55, blue: 1), Color(red: 0.04, green: 0.42, blue: 1)],
+                                                 startPoint: .top, endPoint: .bottom)))
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.indigo)
+            .buttonStyle(PressScale())
             .padding(.horizontal, 32)
 
             Text("也可以直接用 iPhone 相机扫电脑上的二维码")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Palette.sec)
 
             if case .connecting = link.state {
                 HStack { ProgressView(); Text("正在连接…") }
+                    .foregroundStyle(Palette.sec)
             }
             if case let .failed(why) = link.state {
                 Text(why)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Palette.red)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 32)
             }
@@ -173,117 +211,459 @@ struct ContentView: View {
     // MARK: 说话页
     private var talkView: some View {
         VStack(spacing: 0) {
+            topBar
+            historyList
+            controls
+        }
+    }
+
+    /// 顶部：设置 · 实时状态（像微信的「对方正在输入…」）· 断开
+    private var topBar: some View {
+        HStack {
+            Button { finishTyping(); showSettings = true } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(KeyCap(radius: 13))
+            .accessibilityLabel("设置")
+
+            Spacer()
+            HStack(spacing: 7) {
+                if !link.isConnected {
+                    ProgressView().tint(.white).scaleEffect(0.8)
+                }
+                Text(titleText)
+            }
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .animation(.easeInOut(duration: 0.15), value: titleText)
+            Spacer()
+
+            Button { confirmDisconnect = true } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(Color(red: 1, green: 0.41, blue: 0.38))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(KeyCap(radius: 13))
+            .accessibilityLabel("断开")
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .frame(height: 56)
+    }
+
+    private var titleText: String {
+        if !link.isConnected { return "连接中…" }
+        if micRunning { return "正在听…" }
+        if awaiting { return "识别中…" }
+        if showSent { return "已发送" }
+        return pcName.isEmpty ? "电脑" : pcName
+    }
+
+    // MARK: 历史记录：灰色小字，越往上越淡；点一下选中并复制
+    private var historyList: some View {
+        GeometryReader { geo in
             ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .trailing, spacing: 10) {
-                        if history.isEmpty && currentText.isEmpty && !micRunning {
-                            emptyHint.padding(.top, 80)
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        if history.isEmpty {
+                            Text("按住下面的蓝色板说话")
+                                .font(.system(size: 15))
+                                .foregroundStyle(Palette.sec.opacity(0.7))
+                                .frame(maxWidth: .infinity)
+                                .padding(.bottom, 40)
                         }
                         ForEach(history) { line in historyRow(line) }
-                        liveBubble.id("now")
+                        Color.clear.frame(height: 1).id("end")
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 40)
+                    .padding(.bottom, 10)
+                    .frame(minHeight: geo.size.height, alignment: .bottom)
+                    .contentShape(Rectangle())
+                    .onTapGesture { finishTyping() }   // 点空白处收起键盘
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: currentText) { _ in proxy.scrollTo("now", anchor: .bottom) }
-                .onChange(of: history.count) { _ in withAnimation { proxy.scrollTo("now", anchor: .bottom) } }
-                .onChange(of: inputFocused) { f in
-                    if f { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("now", anchor: .bottom) } }
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
+                                             .init(color: .black, location: 0.3)],
+                                     startPoint: .top, endPoint: .bottom))
+                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: history.count) { _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: typing) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("end", anchor: .bottom) }
                 }
-                .onAppear { proxy.scrollTo("now", anchor: .bottom) }
             }
+        }
+    }
 
+    private func historyRow(_ line: Line) -> some View {
+        let sel = selectedID == line.id
+        let flashing = flashIDs.contains(line.id)
+        let isLast = line.id == history.last?.id
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(line.text)
+                .font(.system(size: 15))
+                .foregroundStyle(sel ? Color.white : Palette.sec)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+            if line.fixed == true {
+                HStack(spacing: 3) {
+                    Image(systemName: "sparkle")
+                        .font(.system(size: 9, weight: .bold))
+                        .shadow(color: Palette.yellow.opacity(0.8), radius: 3)
+                    Text("已纠正")
+                }
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Palette.yellow)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Palette.yellow.opacity(0.14)))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Palette.yellow.opacity(0.35)))
+                .fixedSize()
+            }
+            Spacer(minLength: 0)
+            if sel {
+                Label("已复制", systemImage: "checkmark")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.39, green: 0.71, blue: 1))
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(sel ? Palette.blue.opacity(0.2) : flashing ? Palette.yellow.opacity(0.12) : Color.clear))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(sel ? Palette.blue.opacity(0.55) : Color.clear, lineWidth: 1))
+        .contentShape(Rectangle())
+        .onTapGesture { select(line) }
+        .contextMenu {
+            Button { select(line) } label: { Label("复制", systemImage: "doc.on.doc") }
+            if isLast && tailIntact {
+                Button { beginEdit(line) } label: { Label("修改（电脑上跟着改）", systemImage: "pencil") }
+            }
+            Button { sendText(line.text) } label: { Label("再发一次到电脑", systemImage: "arrow.up.circle") }
+            Button(role: .destructive) { history.removeAll { $0.id == line.id } } label: {
+                Label("从记录里删掉", systemImage: "trash")
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: sel)
+        .animation(.easeInOut(duration: 0.3), value: flashing)
+    }
+
+    // MARK: 下方操作区
+    private var controls: some View {
+        VStack(spacing: 0) {
             if let e = micError {
                 Label(e, systemImage: "exclamationmark.triangle.fill")
                     .font(.footnote)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color.red.opacity(0.12), in: Capsule())
-                    .padding(.bottom, 6)
+                    .foregroundStyle(Palette.red)
+                    .padding(.bottom, 8)
+                    .padding(.horizontal, 16)
             }
-
-            controlPanel
-        }
-    }
-
-    /// 还没说过话时的引导
-    private var emptyHint: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 56))
-                .foregroundStyle(Color.indigo.opacity(0.8))
-            Text("点下面的话筒开始说话")
-                .font(.headline)
-            Text("说的话会实时打到电脑光标处\n点一句可以复制，点最后一句可以改")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
-    /// 正在说的这句：彩色气泡；在听但还没出字时显示「在听」
-    @ViewBuilder private var liveBubble: some View {
-        if !currentText.isEmpty || micRunning {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "waveform")
-                    .font(.footnote.weight(.semibold))
-                    .symbolEffectPulse(micRunning)
-                Text(currentText.isEmpty ? "在听，说吧…" : currentText)
-                    .font(.body.weight(.medium))
-            }
-            .foregroundStyle(Color.white.opacity(currentText.isEmpty ? 0.75 : 1))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                LinearGradient(colors: [.indigo, .purple], startPoint: .topLeading, endPoint: .bottomTrailing),
-                in: BubbleShape())
-            .frame(maxWidth: 320, alignment: .trailing)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .bottomTrailing)))
-        } else {
-            Color.clear.frame(height: 1)
-        }
-    }
-
-    /// 底部操作区：输入框、电脑按键、话筒
-    private var controlPanel: some View {
-        VStack(spacing: 12) {
-            inputBar
-
-            // 打字的时候把下面的按钮收起来，给键盘和记录腾地方
-            if !inputFocused {
-                HStack(spacing: 8) {
-                    keyButton("复制", "doc.on.doc") { pressKey("copy") }
-                    keyButton("粘贴", "doc.on.clipboard") { pressKey("paste") }
-                    keyButton("空格", "space") { pressKey("space") }
+            if clipAvailable && !typing && link.isConnected { clipChip }
+            inputBox
+            if !typing {
+                // 撤销 · 截屏 · 退格 · 回车
+                HStack(spacing: 10) {
+                    keyButton("撤销", "arrow.uturn.backward") { undo() }
+                    keyButton("截屏", "scissors") { pressKey("screenshot") }
+                    keyButton("退格", "delete.backward") { pressKey("backspace") }
+                    keyButton("回车", "return") { pressKey("enter") }
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 14)
 
-                // 截屏 · 话筒 · 撤销
-                HStack {
-                    roundButton("截屏", "camera.viewfinder") { pressKey("screenshot") }
-                    Spacer()
-                    MicButton(running: micRunning, level: usePC ? recorder.level : 0) {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        toggleMic()
+                // 左边复制 / 粘贴，右边说话板
+                HStack(spacing: 10) {
+                    VStack(spacing: 10) {
+                        sideButton("复制", "doc.on.doc", "Ctrl C") { pressKey("copy") }
+                        sideButton("粘贴", "doc.on.clipboard", "Ctrl V") { pressKey("paste") }
                     }
-                    Spacer()
-                    roundButton("撤销", "arrow.uturn.backward") { undo() }
+                    .frame(width: 86)
+                    talkPad
                 }
-                .padding(.horizontal, 18)
-                .padding(.bottom, 4)
+                .frame(height: 196)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            } else {
+                Color.clear.frame(height: 8)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
+        .animation(.easeInOut(duration: 0.2), value: clipAvailable)
+    }
+
+    /// 手机剪贴板有新内容：点一下直接打到电脑上
+    private var clipChip: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 28, height: 28)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.1)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("剪贴板")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Palette.sec)
+                    Text("点一下打到电脑上")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { pasteClipboard() }
+
+            Button { dismissClip() } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color.white.opacity(0.5))
+                    .frame(width: 32, height: 32)
+            }
+            .accessibilityLabel("不用了")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 44)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.06)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        .padding(.horizontal, 16)
         .padding(.bottom, 8)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    /// 输入框：左上角状态小字 + 这句话；键盘按钮在框里靠右
+    private var inputBox: some View {
+        let st = boxState
+        let color = st == .listening ? Palette.red : st == .sent ? Palette.green : Palette.blue
+        let label = st == .listening ? "识别中" : st == .sent ? "已发送" : "待识别"
+        return ZStack(alignment: .trailing) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                    Text(label)
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundStyle(color)
+                }
+                if typing {
+                    LiveField(text: $draft,
+                              onCommit: { t in syncDraft(t) },
+                              onReturn: { returnPressed() },
+                              onEnd: { finishTyping() })
+                        .frame(height: 24)
+                } else if st == .ready {
+                    HStack(spacing: 5) {
+                        ForEach(0..<14, id: \.self) { _ in
+                            Circle().fill(Color.white.opacity(0.18)).frame(width: 4, height: 4)
+                        }
+                    }
+                    .frame(height: 22)
+                } else {
+                    Text(boxText)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.head)   // 太长时显示最后说的部分
+                }
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 58)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture { if !typing { startTyping() } }
+
+            Button { typing ? finishTyping() : startTyping() } label: {
+                Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(KeyCap(radius: 12))
+            .padding(.trailing, 8)
+            .accessibilityLabel(typing ? "收起键盘" : "打字")
+        }
+        .frame(height: 58)
         .background(
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(alignment: .top) { Divider() }
-                .ignoresSafeArea(edges: .bottom))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LinearGradient(colors: [Color.white.opacity(0.07), Color.white.opacity(0.03)],
+                                     startPoint: .top, endPoint: .bottom)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(color.opacity(st == .ready ? 0.35 : 0.5), lineWidth: 1))
+        .background(
+            RoundedRectangle(cornerRadius: 21, style: .continuous)
+                .stroke(color.opacity(st == .ready ? 0 : 0.12), lineWidth: 3)
+                .padding(-2))
+        .padding(.horizontal, 16)
+        .animation(.easeInOut(duration: 0.2), value: st)
+    }
+
+    /// 输入框的状态：打字时已同步到电脑就是「已发送」
+    private var boxState: TalkState {
+        if typing { return synced.isEmpty ? .ready : .sent }
+        return talkState
+    }
+
+    private var talkState: TalkState {
+        if micRunning || awaiting { return .listening }
+        if showSent { return .sent }
+        return .ready
+    }
+
+    private var boxText: String {
+        switch talkState {
+        case .listening: return currentText.isEmpty ? "…" : currentText
+        case .sent: return lastSent
+        case .ready: return ""
+        }
+    }
+
+    /// 说话板：蓝 平时 / 红 在听 / 绿 识别完成
+    private var talkPad: some View {
+        let st = talkState
+        let colors: [Color] = {
+            switch st {
+            case .ready: return [Color(red: 0.18, green: 0.55, blue: 1), Color(red: 0.04, green: 0.42, blue: 1), Color(red: 0.29, green: 0.29, blue: 1)]
+            case .listening: return [Color(red: 1, green: 0.38, blue: 0.35), Color(red: 1, green: 0.23, blue: 0.19), Color(red: 1, green: 0.18, blue: 0.44)]
+            case .sent: return [Color(red: 0.3, green: 0.88, blue: 0.48), Color(red: 0.19, green: 0.82, blue: 0.35), Color(red: 0.12, green: 0.71, blue: 0.31)]
+            }
+        }()
+        let glow = st == .listening ? Palette.red : st == .sent ? Palette.green : Palette.blue
+        let holding = pressStart != nil && !pressWasRunning
+        let big: String
+        let small: String
+        switch st {
+        case .ready: big = "按住说话"; small = "松开结束 · 轻点一直听"
+        case .listening:
+            if awaiting && !micRunning { big = "识别中…"; small = "马上就好" }
+            else { big = "正在听…"; small = holding ? "松开结束" : "轻点结束" }
+        case .sent: big = "识别完成"; small = "已打到电脑上"
+        }
+        return ZStack {
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .fill(LinearGradient(stops: [.init(color: Color.white.opacity(0.22), location: 0),
+                                             .init(color: Color.white.opacity(0), location: 0.45)],
+                                     startPoint: .top, endPoint: .bottom))
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
+            VStack(spacing: 6) {
+                Group {
+                    switch st {
+                    case .ready:
+                        badge("mic.fill")
+                    case .listening:
+                        WaveBars(level: usePC ? recorder.level : 0.5, active: micRunning)
+                    case .sent:
+                        badge("checkmark")
+                    }
+                }
+                .frame(height: 62)
+                .padding(.bottom, 6)
+                Text(big)
+                    .font(.system(size: 22, weight: .bold))
+                    .tracking(1)
+                Text(small)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.82))
+            }
+            .foregroundStyle(.white)
+        }
+        .shadow(color: glow.opacity(0.55), radius: 16, y: 12)
+        .scaleEffect(pressStart != nil ? 0.97 : 1)
+        .animation(.easeOut(duration: 0.12), value: pressStart != nil)
+        .animation(.easeInOut(duration: 0.25), value: st)
+        .contentShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in padDown() }
+                .onEnded { _ in padUp() })
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(micRunning ? "结束说话" : "开始说话")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { micRunning ? stopMic(wait: true) : startMic() }
+    }
+
+    private func badge(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 26, weight: .bold))
+            .frame(width: 62, height: 62)
+            .background(Circle().fill(Color.white.opacity(0.2)))
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.25)))
+    }
+
+    private func padDown() {
+        guard pressStart == nil else { return }
+        pressStart = Date()
+        pressWasRunning = micRunning
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if !micRunning { startMic() }
+    }
+
+    private func padUp() {
+        let held = Date().timeIntervalSince(pressStart ?? Date())
+        pressStart = nil
+        if pressWasRunning {
+            stopMic(wait: true)               // 一直听的时候轻点：结束
+        } else if held >= 0.35 {
+            stopMic(wait: true)               // 按住说话：松开结束
+        }                                     // 轻点：一直听
+        if pressWasRunning || held >= 0.35 {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    // MARK: 按键
+    /// 上面一排：石墨色实体键帽，图标铺满
+    private func keyButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 24, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .tracking(0.8)
+                    .foregroundStyle(Color.white.opacity(0.72))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 68)
+        }
+        .buttonStyle(KeyCap(radius: 18))
+        .accessibilityLabel(title)
+    }
+
+    /// 说话板左边：复制、粘贴
+    private func sideButton(_ title: String, _ icon: String, _ hint: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 27, weight: .semibold))
+                    .padding(.bottom, 1)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .tracking(0.5)
+                    .foregroundStyle(Color.white.opacity(0.8))
+                Text(hint)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.38))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .buttonStyle(KeyCap(radius: 24))
+        .accessibilityLabel(title)
     }
 
     // MARK: 设置
@@ -342,7 +722,7 @@ struct ContentView: View {
                     .disabled(history.isEmpty)
                 }
                 Section {
-                    Text("复制、粘贴按的是电脑上的 Ctrl+C、Ctrl+V；截屏按的是 Win+Shift+S（框选截图）。输入框左边是电脑退格，右边没字时是电脑回车、有字时是发送。")
+                    Text("撤销：删掉刚打到电脑上的一句。截屏按的是电脑上的 Win+Shift+S（框选截图）；复制、粘贴是 Ctrl+C、Ctrl+V。点输入框可以打字，打的字直接同步到电脑上。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -358,156 +738,127 @@ struct ContentView: View {
         .presentationDetents([.medium, .large])
     }
 
-    private var placeholder: String {
-        history.isEmpty ? "点下面的话筒开始说话" : "点话筒接着说；点上面的字可以复制，点最后一句可以改"
+    // MARK: 打字：实时同步到电脑
+    private func startTyping() {
+        stopMic()
+        editingID = nil
+        draft = ""
+        synced = ""
+        typing = true
     }
 
-    // MARK: 历史记录：气泡；点一下复制（最后一句是改），长按有更多选项
-    private func historyRow(_ line: Line) -> some View {
-        let isLast = line.id == history.last?.id
-        let editing = line.id == editingID
-        let flashing = flashIDs.contains(line.id)
-        let border: Color = editing ? .indigo : flashing ? .orange : .clear
-        return VStack(alignment: .trailing, spacing: 4) {
-            Text(line.text)
-                .font(.body)
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(flashing ? Color.orange.opacity(0.18) : Color(.secondarySystemBackground), in: BubbleShape())
-                .overlay(BubbleShape().stroke(border, lineWidth: 1.5))
-                .contentShape(BubbleShape())
-                .onTapGesture {
-                    if isLast { beginEdit(line) } else { copy(line.text, "已复制") }
-                }
-                .contextMenu {
-                    Button { copy(line.text, "已复制") } label: { Label("复制", systemImage: "doc.on.doc") }
-                    Button { beginEdit(line) } label: {
-                        Label(isLast && tailIntact ? "修改（电脑上替换这句）" : "修改后重新发送", systemImage: "pencil")
-                    }
-                    Button { sendText(line.text) } label: { Label("再发一次到电脑", systemImage: "arrow.up.circle") }
-                    Button(role: .destructive) { history.removeAll { $0.id == line.id } } label: {
-                        Label("从记录里删掉", systemImage: "trash")
-                    }
-                }
-            if line.fixed == true {
-                Label("AI 已纠正", systemImage: "sparkles")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-                    .padding(.trailing, 6)
-            }
-        }
-        .frame(maxWidth: 320, alignment: .trailing)
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .animation(.easeInOut(duration: 0.3), value: flashing)
-    }
-
-    // MARK: 下方输入框：只有点它的时候才弹系统键盘
-    private var inputBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if editingID != nil {
-                HStack {
-                    Text(canReplace ? "正在改上一句，发送后电脑上会直接替换" : "改好后作为新的一句发到电脑")
-                    Spacer()
-                    Button("取消") { cancelEdit() }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                // 左边：电脑上退格
-                Button { pressKey("backspace") } label: {
-                    Image(systemName: "delete.left")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(Color(.tertiarySystemFill)))
-                }
-                .accessibilityLabel("电脑上退格")
-
-                TextField("打字，或点上面一句来改", text: $draft, axis: .vertical)
-                    .lineLimit(1...5)
-                    .focused($inputFocused)
-                    .submitLabel(.send)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 20))
-                    .onChange(of: draft) { v in
-                        // 多行输入框里按「发送」会变成换行：当成发送
-                        if v.contains("\n") {
-                            draft = v.replacingOccurrences(of: "\n", with: "")
-                            submitDraft()
-                        }
-                    }
-                    .onChange(of: inputFocused) { f in if f { stopMic() } }   // 打字时先停掉录音
-
-                // 右边：有字就发送这段字，没字就是电脑上的回车
-                let hasDraft = !draft.trimmingCharacters(in: .whitespaces).isEmpty
-                Button {
-                    if hasDraft { submitDraft() } else { pressKey("enter") }
-                } label: {
-                    Image(systemName: hasDraft ? "arrow.up" : "return")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(hasDraft ? Color.white : Color.secondary)
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(hasDraft ? AnyShapeStyle(Color.indigo) : AnyShapeStyle(Color(.tertiarySystemFill))))
-                }
-                .accessibilityLabel(hasDraft ? "发送到电脑" : "电脑上回车")
-            }
-        }
-    }
-
-    private var canReplace: Bool { editingID != nil && editingID == history.last?.id && tailIntact }
-
+    /// 改最后一句：电脑上只退格改动的部分
     private func beginEdit(_ line: Line) {
         stopMic()
+        finishTyping()
         editingID = line.id
         draft = line.text
-        inputFocused = true
+        synced = line.text
+        typing = true
     }
 
-    private func cancelEdit() {
-        editingID = nil
-        draft = ""
-        inputFocused = false
-    }
-
-    private func submitDraft() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        if canReplace, let i = history.indices.last {
-            // 只退格改动的部分，再补上新字
-            let old = Array(history[i].text.unicodeScalars), new = Array(text.unicodeScalars)
-            var n = 0
-            while n < min(old.count, new.count) && old[n] == new[n] { n += 1 }
-            link.backspace(old.count - n)
+    /// 选好字后（拼音没在拼）：和电脑上的对比，只退格改动的部分再补上新字
+    private func syncDraft(_ t: String) {
+        let old = Array(synced.unicodeScalars), new = Array(t.unicodeScalars)
+        var n = 0
+        while n < min(old.count, new.count) && old[n] == new[n] { n += 1 }
+        link.backspace(old.count - n)
+        if n < new.count {
             var rest = String.UnicodeScalarView()
             rest.append(contentsOf: new[n...])
-            if !rest.isEmpty { link.final(String(rest)) }
-            history[i].text = text
-            history[i].sid = nil      // 自己改过了，之后电脑的纠错不再覆盖它
-            showToast("已改好")
-        } else {
-            sendText(text)
+            link.final(String(rest))
+        }
+        synced = t
+    }
+
+    /// 打的这段存进记录
+    private func commitTyped() {
+        let t = synced
+        if let id = editingID, let i = history.firstIndex(where: { $0.id == id }) {
+            if t.isEmpty {
+                history.remove(at: i)
+            } else if history[i].text != t {
+                history[i].text = t
+                history[i].sid = nil      // 自己改过了，之后电脑的纠错不再覆盖它
+            }
+            tailIntact = true
+        } else if !t.isEmpty {
+            history.append(Line(text: t))
+            tailIntact = true
+            markSent(t)
         }
         editingID = nil
         draft = ""
-        inputFocused = false
+        synced = ""
+    }
+
+    /// 键盘上的换行：这段存进记录，电脑上按回车，接着打下一段
+    private func returnPressed() {
+        commitTyped()
+        link.key("enter")
+        tailIntact = false
+    }
+
+    private func finishTyping() {
+        guard typing else { return }
+        typing = false
+        commitTyped()
+    }
+
+    // MARK: 剪贴板
+    private func checkClipboard() {
+        let pb = UIPasteboard.general
+        clipAvailable = pb.hasStrings && pb.changeCount != clipSeen   // 只看有没有字，不读内容，不会弹「允许粘贴」
+    }
+
+    private func dismissClip() {
+        clipSeen = UIPasteboard.general.changeCount
+        clipAvailable = false
+    }
+
+    private func pasteClipboard() {
+        let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        dismissClip()
+        guard !s.isEmpty else { return }
+        stopMic()
+        sendText(s)
+    }
+
+    // MARK: 小工具
+    private func select(_ line: Line) {
+        finishTyping()
+        copy(line.text, "已复制")
+        selectedID = line.id
+        let id = line.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if selectedID == id { selectedID = nil } }
     }
 
     private func sendText(_ text: String) {
         link.final(text)
         history.append(Line(text: text))
         tailIntact = true
+        markSent(text)
+    }
+
+    /// 变绿 1.5 秒：已发送
+    private func markSent(_ text: String) {
+        lastSent = text
+        showSent = true
+        sentToken += 1
+        let tk = sentToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if sentToken == tk { showSent = false } }
     }
 
     private func pressKey(_ name: String) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         link.key(name)
         tailIntact = false   // 电脑上光标后面多了别的，不能再退格替换上一句
     }
 
     private func copy(_ text: String, _ msg: String) {
         UIPasteboard.general.string = text
+        clipSeen = UIPasteboard.general.changeCount   // 自己复制的不用提示
+        clipAvailable = false
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         showToast(msg)
     }
@@ -519,38 +870,8 @@ struct ContentView: View {
 
     private func clearHistory() {
         history.removeAll()
-        cancelEdit()
+        finishTyping()
         tailIntact = false
-    }
-
-    /// 话筒两边的小圆按钮
-    private func roundButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 50, height: 50)
-                    .background(Circle().fill(Color(.tertiarySystemFill)))
-                Text(title).font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-        .buttonStyle(PressScale())
-        .accessibilityLabel(title)
-    }
-
-    /// 电脑按键：小胶囊
-    private func keyButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 14, weight: .semibold))
-                Text(title).font(.subheadline.weight(.medium))
-            }
-            .foregroundStyle(.primary)
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(Capsule().fill(Color(.tertiarySystemFill)))
-        }
-        .buttonStyle(PressScale())
     }
 
     // MARK: 两种识别方式
@@ -559,13 +880,20 @@ struct ContentView: View {
     private var currentText: String { usePC ? pcCurrent : speech.current }
     private var micError: String? { usePC ? (recorder.error ?? serverError) : speech.error }
 
-    private func toggleMic() {
-        if usePC { recorder.toggle() } else { speech.toggle() }
+    private func startMic() {
+        finishTyping()
+        if usePC { recorder.start() } else { speech.start() }
     }
 
-    private func stopMic() {
+    /// wait：电脑识别时，松开后等电脑把这句最后的结果发回来（最多 3 秒）
+    private func stopMic(wait: Bool = false) {
+        let pending = usePC && recorder.running && !pcCurrent.isEmpty
         recorder.stop()
         speech.stop()
+        if wait && pending {
+            awaiting = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { awaiting = false }
+        }
     }
 
     /// 电脑识别的结果
@@ -576,28 +904,35 @@ struct ContentView: View {
             serverError = nil
         case .final(let id, let t):
             pcCurrent = ""
+            awaiting = false
             serverError = nil
             if !t.isEmpty {
                 history.append(Line(text: t, sid: id))
                 tailIntact = true
+                markSent(t)
             }
         case .corrected(let id, let t):
             guard let i = history.lastIndex(where: { $0.sid == id }), history[i].text != t else { return }
-            let old = history[i].text
             history[i].text = t
             history[i].fixed = true
             let uid = history[i].id
-            if editingID == uid && draft == old { draft = t }   // 正在改这句但还没动：换成纠错后的
+            if editingID == uid && synced != t {
+                // 正在改这句：电脑上已经换成纠错后的，跟着换
+                synced = t
+                draft = t
+            }
             flashIDs.insert(uid)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { flashIDs.remove(uid) }
         case .error(let e):
             serverError = e
+            awaiting = false
             recorder.stop()
         }
     }
 
     /// 正在说的那句没说完：整句撤掉；否则删掉上一句打出去的字
     private func undo() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if !currentText.isEmpty {
             if usePC {
                 pcCurrent = ""            // 电脑丢掉这句并删掉已打的字
@@ -607,7 +942,7 @@ struct ContentView: View {
             link.cancelSentence()
         } else if let last = history.popLast() {
             link.backspace(last.text.unicodeScalars.count)
-            if last.id == editingID { cancelEdit() }
+            showSent = false
         }
     }
 
@@ -629,40 +964,27 @@ struct ContentView: View {
 
 // MARK: - 小组件
 
-/// 话筒按钮：渐变圆；说话时外圈随音量跳动（手机识别时用呼吸动画）
-struct MicButton: View {
-    var running: Bool
-    var level: Double
-    var action: () -> Void
-    @State private var breathe = false
+/// 石墨色实体键帽：按下去会往下沉一点
+struct KeyCap: ButtonStyle {
+    var radius: CGFloat = 18
 
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                if running {
-                    Circle()
-                        .fill(Color.red.opacity(0.18))
-                        .frame(width: 84, height: 84)
-                        .scaleEffect(1 + max(level * 0.45, breathe ? 0.12 : 0.02))
-                        .animation(.easeOut(duration: 0.12), value: level)
-                }
-                Circle()
-                    .fill(LinearGradient(colors: running ? [.red, .pink] : [.indigo, .purple],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 76, height: 76)
-                    .shadow(color: (running ? Color.red : Color.indigo).opacity(0.45), radius: 12, y: 5)
-                Image(systemName: running ? "stop.fill" : "mic.fill")
-                    .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 96, height: 96)
-        }
-        .buttonStyle(PressScale())
-        .accessibilityLabel(running ? "停止说话" : "开始说话")
-        .onChange(of: running) { r in
-            breathe = false
-            if r { withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { breathe = true } }
-        }
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return configuration.label
+            .background(
+                shape
+                    .fill(LinearGradient(colors: [Color(red: 0.23, green: 0.23, blue: 0.25),
+                                                  Color(red: 0.16, green: 0.16, blue: 0.18)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .overlay(shape.strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.18), Color.white.opacity(0.06)],
+                                       startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.6), radius: 0, x: 0, y: pressed ? 1 : 3)
+                    .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: pressed ? 3 : 7))
+            .brightness(pressed ? 0.06 : 0)
+            .offset(y: pressed ? 2 : 0)
+            .animation(.easeOut(duration: 0.08), value: pressed)
     }
 }
 
@@ -670,42 +992,83 @@ struct MicButton: View {
 struct PressScale: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
-/// 消息气泡：右下角小一点，像发出去的消息
-struct BubbleShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let r = min(18, rect.height / 2), small: CGFloat = 6
-        var p = Path()
-        p.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
-        p.addArc(center: CGPoint(x: rect.maxX - r, y: rect.minY + r), radius: r,
-                 startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - small))
-        p.addArc(center: CGPoint(x: rect.maxX - small, y: rect.maxY - small), radius: small,
-                 startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
-        p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
-        p.addArc(center: CGPoint(x: rect.minX + r, y: rect.maxY - r), radius: r,
-                 startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
-        p.addArc(center: CGPoint(x: rect.minX + r, y: rect.minY + r), radius: r,
-                 startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
-        p.closeSubpath()
-        return p
+/// 说话时的声波：跟着音量跳
+struct WaveBars: View {
+    var level: Double
+    var active: Bool
+    private let base: [Double] = [16, 30, 46, 26, 40, 58, 34, 48, 22, 44, 28, 14]
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { tl in
+            let t = tl.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 5) {
+                ForEach(base.indices, id: \.self) { i in
+                    let wobble = 0.75 + 0.25 * sin(t * 7 + Double(i) * 1.3)
+                    let k = active ? (0.35 + min(1, level) * 0.75) * wobble : 0.35
+                    Capsule()
+                        .fill(Color.white.opacity(0.95))
+                        .frame(width: 5, height: max(6, base[i] * k))
+                }
+            }
+            .frame(height: 62)
+            .animation(.easeOut(duration: 0.1), value: level)
+        }
     }
 }
 
-extension View {
-    /// iOS 17 起图标跟着跳；iOS 16 不动
-    @ViewBuilder func symbolEffectPulse(_ on: Bool) -> some View {
-        if #available(iOS 17.0, *), on {
-            self.symbolEffect(.pulse)
-        } else {
-            self
+/// 输入框：拼音还没选字时不往电脑上发，选好字才同步
+struct LiveField: UIViewRepresentable {
+    @Binding var text: String
+    var onCommit: (String) -> Void
+    var onReturn: () -> Void
+    var onEnd: () -> Void
+
+    func makeUIView(context: Context) -> UITextField {
+        let f = UITextField()
+        f.font = .systemFont(ofSize: 17, weight: .semibold)
+        f.textColor = .white
+        f.tintColor = UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1)
+        f.returnKeyType = .default
+        f.keyboardAppearance = .dark
+        f.delegate = context.coordinator
+        f.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        f.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        f.text = text
+        DispatchQueue.main.async { f.becomeFirstResponder() }
+        return f
+    }
+
+    func updateUIView(_ f: UITextField, context: Context) {
+        context.coordinator.parent = self
+        if f.markedTextRange == nil && f.text != text { f.text = text }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var parent: LiveField
+        init(_ p: LiveField) { parent = p }
+
+        @objc func changed(_ f: UITextField) {
+            guard f.markedTextRange == nil else { return }   // 还在拼音，没选字
+            let t = f.text ?? ""
+            parent.text = t
+            parent.onCommit(t)
         }
+
+        func textFieldShouldReturn(_ f: UITextField) -> Bool {
+            parent.onReturn()
+            f.text = ""
+            return false
+        }
+
+        func textFieldDidEndEditing(_ f: UITextField) { parent.onEnd() }
     }
 }
