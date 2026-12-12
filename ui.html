@@ -450,6 +450,10 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
           <label class="sw"><input type="checkbox" id="autostart"><i></i></label>
         </div>
         <div class="set">
+          <div class="t"><b>用管理员身份运行</b><span id="adminDesc">管理员权限的窗口（比如"管理员: PowerShell"）里也能打字、粘贴、截屏。每次打开 Windows 会问一下；开机自启不会问</span></div>
+          <label class="sw"><input type="checkbox" id="admin"><i></i></label>
+        </div>
+        <div class="set">
           <div class="t"><b>关闭窗口时缩到托盘</b><span>点 × 不退出，手机照样能打字。要退出请在托盘图标上右键 → 退出</span></div>
           <label class="sw"><input type="checkbox" id="closeTray"><i></i></label>
         </div>
@@ -557,7 +561,7 @@ function drawPhone() {
 }
 function drawTarget() {
   const t = S.target || {};
-  const name = (t.app || '…') + (t.title ? ' · ' + t.title : '');
+  const name = (t.app || '…') + (t.title ? ' · ' + t.title : '') + (t.admin ? '　⚠ 管理员窗口，打不进去（通用页可开管理员身份）' : '');
   $('targetName').textContent = name; $('targetName').title = name;
   const st = $('targetStyle'); st.textContent = t.style_name || ''; st.className = 'badge ' + (t.style || '');
   st.classList.toggle('hidden', !t.style_name || t.style === 'normal');
@@ -874,6 +878,13 @@ $('autostart').onchange = async () => {
   const on = await api().set_autostart($('autostart').checked);
   $('autostart').checked = on; toast(on ? '开机会自动启动（缩在托盘里）' : '已关闭开机自启');
 };
+$('admin').onchange = async () => {
+  if (!api()) return;
+  const want = $('admin').checked;
+  const r = await api().set_admin(want);
+  if (!r.ok) $('admin').checked = !want;
+  toast(r.msg);
+};
 $('closeTray').onchange = () => setCfg({ close_to_tray: $('closeTray').checked });
 $('overlay').onchange = () => setCfg({ overlay: $('overlay').checked });
 $('ovTest').onclick = () => { if (!$('overlay').checked) return toast('先打开悬浮条'); api() && api().preview_overlay(); };
@@ -997,6 +1008,8 @@ function applyBoot(b) {
   drawLlm(b.llm); app.phones(b.phones); app.setState(b.state);
   if (b.hotkey_failed) app.hotkeyFailed();
   $('fixOn').checked = b.cfg.correct; $('autoStyle').checked = b.cfg.auto_style; $('paraGap').value = b.cfg.para_gap;
+  $('admin').checked = b.admin;
+  if (b.is_admin) $('adminDesc').textContent = '现在就是管理员身份：管理员窗口里也能打字、粘贴、截屏';
   $('autostart').checked = b.autostart; $('closeTray').checked = b.cfg.close_to_tray;
   $('overlay').checked = b.cfg.overlay; $('onTop').checked = b.cfg.on_top;
   $('fixModel').innerHTML = '<option>' + esc(b.cfg.model) + '</option>';

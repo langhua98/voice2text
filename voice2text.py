@@ -4,6 +4,8 @@ import ctypes.wintypes
 import json
 import os
 import queue
+import subprocess
+import tempfile
 import sys
 import threading
 import time
@@ -123,16 +125,19 @@ def autostart_command():
     return '"%s" "%s" --hidden' % (pyw, os.path.abspath(__file__))
 
 
-def get_autostart():
+TASK_NAME = "语音转文字（管理员）"
+_NOWIN = 0x08000000   # CREATE_NO_WINDOW：跑 schtasks 不闪黑窗口
+
+
+def _schtasks(*args):
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-            v, _ = winreg.QueryValueEx(k, RUN_NAME)
-            return bool(v)
-    except OSError:
+        r = subprocess.run(["schtasks", *args], capture_output=True, creationflags=_NOWIN, timeout=15)
+        return r.returncode == 0
+    except Exception:
         return False
 
 
-def set_autostart(on):
+def _run_key(on):
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
             if on:
@@ -145,6 +150,104 @@ def set_autostart(on):
         return True
     except OSError:
         return False
+
+
+def _has_run_key():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            v, _ = winreg.QueryValueEx(k, RUN_NAME)
+            return bool(v)
+    except OSError:
+        return False
+
+
+def _has_task():
+    return _schtasks("/Query", "/TN", TASK_NAME)
+
+
+def _make_task():
+    """管理员身份开机自启：注册表 Run 带不了管理员权限（会被系统跳过），只能用计划任务。
+    用 XML 建，好关掉"用电池时不启动""跑 3 天自动停"这些默认设置"""
+    cmd = autostart_command()
+    exe, _, args = cmd[1:].partition('" ')
+    user = os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")
+    esc = lambda x: x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    xml = f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{esc(user)}</UserId><Delay>PT5S</Delay></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{esc(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>{esc(exe)}</Command><Arguments>{esc(args)}</Arguments></Exec></Actions>
+</Task>"""
+    f = os.path.join(tempfile.gettempdir(), "v2t_task.xml")
+    with open(f, "w", encoding="utf-16") as fh:
+        fh.write(xml)
+    try:
+        return _schtasks("/Create", "/TN", TASK_NAME, "/XML", f, "/F")
+    finally:
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+
+
+def get_autostart():
+    return _has_run_key() or _has_task()
+
+
+_ADMIN_CFG = [False]   # 设置里"用管理员身份运行"（启动时填）
+
+
+def set_autostart(on, admin=None):
+    """admin：要不要用管理员身份自启（None = 按设置）。管理员自启要这个程序本身是管理员才能建"""
+    if admin is None:
+        admin = bool(_ADMIN_CFG[0])
+    if on and admin and smart.is_admin() and _make_task():
+        _run_key(False)
+        return True
+    if on:
+        _run_key(True)
+    else:
+        _run_key(False)
+    if _has_task() and not (on and admin):
+        _schtasks("/Delete", "/TN", TASK_NAME, "/F")   # 不是管理员删不掉也没关系
+    return True
+
+
+# ---------- 管理员身份 ----------
+def relaunch_as_admin(extra=()):
+    """用管理员身份再开一个自己（会弹 Windows 的确认框）。成功返回 True"""
+    if getattr(sys, "frozen", False):
+        exe, args = sys.executable, list(sys.argv[1:])
+    else:
+        exe, args = sys.executable, [os.path.abspath(__file__)] + list(sys.argv[1:])
+    if "--wait-pid" in args:
+        i = args.index("--wait-pid")
+        del args[i:i + 2]
+    args = [a for a in args if a != "--no-elevate"] + list(extra)
+    params = " ".join('"%s"' % a if " " in a else a for a in args)
+    r = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
+    return r > 32
+
+
+def wait_pid_exit(argv):
+    """新开的管理员进程：等老进程退干净（端口、托盘图标放出来）再启动"""
+    if "--wait-pid" not in argv:
+        return
+    try:
+        pid = int(argv[argv.index("--wait-pid") + 1])
+    except (ValueError, IndexError):
+        return
+    h = ctypes.windll.kernel32.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
+    if h:
+        ctypes.windll.kernel32.WaitForSingleObject(h, 10000)
+        ctypes.windll.kernel32.CloseHandle(h)
 
 
 # ---------- 全局快捷键 ----------
@@ -704,6 +807,7 @@ class Api:
                           "label": smart.LABELS.get("newline" if v[0] == "newline" else v[1], v[1])}
                          for k, v in smart.COMMANDS.items()],
             "apps": apps, "styles": smart.STYLE_NAMES, "autostart": get_autostart(),
+            "admin": bool(p.cfg.get("admin")), "is_admin": smart.is_admin(),
             "frozen": bool(getattr(sys, "frozen", False)),
         }
 
@@ -803,6 +907,25 @@ class Api:
     def get_autostart(self):
         return get_autostart()
 
+    def set_admin(self, on):
+        """通用页"用管理员身份运行"：打开就马上用管理员身份重开；关掉下次打开生效"""
+        c = self._core
+        on = bool(on)
+        c.phone.update({"admin": on})
+        _ADMIN_CFG[0] = on
+        if get_autostart():
+            set_autostart(True, admin=on)   # 自启方式跟着换
+        if on and not smart.is_admin():
+            if relaunch_as_admin(["--no-elevate", "--wait-pid", str(os.getpid())]):
+                threading.Timer(0.3, c.quit).start()
+                return {"ok": True, "msg": "正在用管理员身份重新打开…"}
+            c.phone.update({"admin": False})
+            _ADMIN_CFG[0] = False
+            return {"ok": False, "msg": "没有同意 Windows 的弹窗，还是普通身份"}
+        if not on and smart.is_admin():
+            return {"ok": True, "msg": "下次打开就是普通身份了"}
+        return {"ok": True, "msg": "已经是管理员身份了" if on else "已关闭"}
+
     def set_autostart(self, on):
         set_autostart(bool(on))
         return get_autostart()
@@ -829,8 +952,18 @@ class Api:
 
 def main():
     hidden = "--hidden" in sys.argv     # 开机自启时直接缩在托盘里
+    wait_pid_exit(sys.argv)
+    # 设置了"用管理员身份运行"：先用管理员身份重开自己（Windows 会弹确认框；不同意就普通身份接着开）
+    from phone_bridge import load_config
+    want_admin = bool(load_config().get("admin"))
+    _ADMIN_CFG[0] = want_admin
+    if want_admin and not smart.is_admin() and "--no-elevate" not in sys.argv:
+        if relaunch_as_admin(["--no-elevate"]):
+            os._exit(0)
     core = Core()
     cfg = core.phone.cfg
+    if want_admin and smart.is_admin() and _has_run_key():
+        set_autostart(True)     # 以前是普通自启，换成管理员自启
     sh = user32.GetSystemMetrics(1)
     w, h = 860, max(520, min(640, sh - 90))
     core.window = webview.create_window(
