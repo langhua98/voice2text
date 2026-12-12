@@ -41,6 +41,13 @@ struct ContentView: View {
     @AppStorage("silence") private var silence = 1.0     // 停顿多少秒算一句话说完
     @AppStorage("clipSeen") private var clipSeen = -1    // 这次剪贴板内容已经处理过（发过 / 关掉 / 自己复制的）
     @AppStorage("autoStyle") private var autoStyle = true // 按电脑上的软件自动调整标点
+    @AppStorage("flipPause") private var flipPause = true // 一直听的时候扣下手机暂停，拿起来接着听
+    @AppStorage("headset") private var headset = false    // 捏一下耳机开始/结束说话（实验）
+    @State private var flip = FlipWatcher()
+    @State private var headsetCtl = HeadsetControl()
+    @State private var watch = WatchBridge()
+    @State private var pausedByFlip = false
+    @State private var flipToken = 0
     @Environment(\.scenePhase) private var phase
 
     @State private var history: [Line] = ContentView.loadHistory()
@@ -124,14 +131,20 @@ struct ContentView: View {
         }
         .onChange(of: phase) { p in
             if p == .active { link.resume(); checkClipboard() }
-            if p == .background { stopMic() }   // 进后台苹果不让继续录音
+            // 进后台苹果不让继续录音；开了耳机模式的话麦克风一直开着，可以在后台接着用
+            if p == .background && !headsetCtl.active { stopMic(); endFlipPause() }
         }
+        .onChange(of: micRunning) { _ in updateFlip() }
+        .onChange(of: flipPause) { _ in updateFlip() }
+        .onChange(of: headset) { _ in updateHeadset() }
         .onChange(of: link.state) { s in
             if case let .connected(name) = s {
                 pcName = name
                 everConnected = true
                 link.setAutoStyle(autoStyle)
                 checkClipboard()
+                updateHeadset()
+                watch.flush()
             } else {
                 stopMic()
                 pcCurrent = ""
@@ -146,7 +159,7 @@ struct ContentView: View {
         }
         .onChange(of: onDevice) { v in speech.preferOnDevice = v }
         .onChange(of: silence) { v in speech.silence = v }
-        .onChange(of: engine) { _ in stopMic(); pcCurrent = ""; serverError = nil }
+        .onChange(of: engine) { _ in stopMic(); pcCurrent = ""; serverError = nil; updateHeadset() }
         .onChange(of: autoStyle) { v in link.setAutoStyle(v) }
         .onChange(of: history) { h in ContentView.saveHistory(h) }
     }
@@ -170,6 +183,40 @@ struct ContentView: View {
         recorder.onChunk = { pcm in link.audio(pcm) }
         recorder.onStop = { link.audioStop() }
         link.onMessage = { m in handleServer(m) }
+        // 扣下手机暂停、拿起来接着听
+        flip.onFaceDown = {
+            guard micRunning, pressStart == nil else { return }   // 只管"轻点一直听"，按住说话的不管
+            stopMic(wait: true)
+            pausedByFlip = true
+            UIApplication.shared.isIdleTimerDisabled = true      // 屏幕别锁，拿起来才能接着听
+            flipToken += 1
+            let tk = flipToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 600) { if flipToken == tk { endFlipPause() } }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
+        flip.onPickUp = {
+            guard pausedByFlip else { return }
+            pausedByFlip = false
+            UIApplication.shared.isIdleTimerDisabled = false
+            if link.isConnected { startMic() }
+        }
+        // 捏一下耳机：开始 / 结束说话
+        headsetCtl.onToggle = {
+            if micRunning { stopMic(wait: true) } else { startMic() }
+        }
+        // Apple Watch 上说的话：打到电脑上
+        watch.onText = { t in
+            guard link.isConnected else { return false }
+            sendText(t)
+            return true
+        }
+        watch.onKey = { k in
+            guard link.isConnected else { return false }
+            if k == "undo" { undo() } else { pressKey(k) }
+            return true
+        }
+        watch.onWake = { link.resume() }
+        watch.start()
         // 上次扫过码的，直接连，而且直接进说话页（顶部显示「连接中…」），电脑晚点开也会自己连上，不用再扫
         if link.hasSaved {
             everConnected = true
@@ -772,6 +819,14 @@ struct ContentView: View {
                     Text("微信、QQ 等聊天软件：句尾不加句号，说“换行”是 Shift+回车。写代码和命令行：用英文标点。顶部会显示字会打到哪个软件。\n在手机上改过的词，电脑会记住，下次就认对了。")
                 }
                 Section {
+                    Toggle("扣下手机暂停，拿起来接着听", isOn: $flipPause)
+                    Toggle("捏一下耳机开始/结束说话", isOn: $headset)
+                } header: {
+                    Text("不用拿手机")
+                } footer: {
+                    Text("扣下暂停：只在“轻点一直听”时起作用。\n耳机：AirPods 捏一下耳机柄（有线耳机按播放键）开始说话，再捏一下结束；打开后 App 放后台、手机放口袋里也能用，会用耳机的麦克风。麦克风会一直开着待命，比较费电，不用时请关掉。这是实验功能。\nApple Watch：手表上打开“语音输入”，点话筒说一句，字就打到电脑上。")
+                }
+                Section {
                     DisclosureGroup("语音命令（整句只说这几个字才算）") {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("回车 · 发送 · 换行 · 空格 · 退格")
@@ -968,6 +1023,29 @@ struct ContentView: View {
         history.removeAll()
         finishTyping()
         tailIntact = false
+    }
+
+    // MARK: 免拿手机
+    private func updateFlip() {
+        if flipPause && (micRunning || pausedByFlip) { flip.start() } else { flip.stop() }
+    }
+
+    private func endFlipPause() {
+        guard pausedByFlip else { return }
+        pausedByFlip = false
+        UIApplication.shared.isIdleTimerDisabled = false
+        updateFlip()
+    }
+
+    private func updateHeadset() {
+        let on = headset && link.isConnected
+        if on {
+            headsetCtl.start()
+            if usePC { recorder.standby(true) }
+        } else {
+            recorder.standby(false)
+            headsetCtl.stop()
+        }
     }
 
     // MARK: 两种识别方式

@@ -9,6 +9,8 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    dependencies:
+      - target: VoiceRemoteWatch       # Apple Watch App，装 iPhone App 时一起装到手表上
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.voice2text.remote   # 改成你自己账号下的 Bundle ID
@@ -31,3 +33,22 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: com.voice2text.remote
             CFBundleURLSchemes: [v2t]
+        UIBackgroundModes: [audio]      # 耳机模式：App 在后台也能捏耳机说话
+  VoiceRemoteWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "9.0"
+    sources: [Watch]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.voice2text.remote.watchkitapp
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "4"
+    info:
+      path: Watch/Info.plist
+      properties:
+        CFBundleDisplayName: 语音输入
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.voice2text.remote
