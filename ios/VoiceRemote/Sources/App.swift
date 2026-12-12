@@ -175,8 +175,9 @@ struct ContentView: View {
             }
         }
         // 快捷指令、操作按钮、轻点背面、控制中心："开始说话"
+        // App 在后台时指令会先到，那时苹果不让开麦克风：先不取，等回到前台（下面 phase == .active）再开始
         .onReceive(NotificationCenter.default.publisher(for: ListenRequest.note)) { _ in
-            if ListenRequest.take() { requestListen() }
+            if phase == .active || headsetCtl.active, ListenRequest.take() { requestListen() }
         }
         .onReceive(recorder.meter.$level) { v in island.update(level: v) }
         .onChange(of: currentText) { t in island.update(text: t) }
@@ -185,7 +186,10 @@ struct ContentView: View {
             if p == .active {
                 link.resume()
                 checkClipboard()
-                if ListenRequest.take() { requestListen() }
+                if ListenRequest.take() {
+                    // 刚从后台回来，录音还开不起来：等一下再开
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { requestListen() }
+                }
             }
             // 进后台苹果不让继续录音；开了耳机模式的话麦克风一直开着，可以在后台接着用
             if p == .background && !headsetCtl.active { stopMic(); endFlipPause() }

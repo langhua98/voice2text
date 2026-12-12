@@ -2,6 +2,7 @@
 name: VoiceRemote
 options:
   bundleIdPrefix: com.voice2text
+  developmentLanguage: zh-Hans   # 中文 App：快捷指令 / Siri 的中文说法才认
   deploymentTarget:
     iOS: "16.2"        # 灵动岛（实时活动）要 16.2
 targets:
