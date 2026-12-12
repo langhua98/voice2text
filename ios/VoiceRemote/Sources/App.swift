@@ -78,6 +78,7 @@ struct ContentView: View {
     @State private var targetAdmin = false              // 前台是管理员窗口，电脑现在是普通身份：打不进去
     @State private var pcAdmin = ""                     // 电脑身份：on 管理员 / off 普通（能直接切）/ setup 普通（要先在电脑上点一次"是"）
     @State private var adminSwitching = false
+    @State private var pcVersion: Int?                  // 电脑端版本号；连上 3 秒没报 = 老电脑端（0）
     @State private var everConnected = false            // 这次打开后连上过：断线时留在说话页显示「连接中…」
     @State private var showSettings = false
     @State private var showScanner = false
@@ -200,6 +201,10 @@ struct ContentView: View {
                 pcName = name
                 everConnected = true
                 link.setAutoStyle(autoStyle)
+                pcVersion = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {   // 老电脑端不报版本
+                    if link.isConnected && pcVersion == nil { pcVersion = 0 }
+                }
                 checkClipboard()
                 updateHeadset()
                 watch.flush()
@@ -375,7 +380,8 @@ struct ContentView: View {
                 if link.isConnected && !targetApp.isEmpty {
                     targetLine
                 }
-                if link.isConnected && targetAdmin { adminChip } else if !link.isConnected, let why = offlineReason {
+                if link.isConnected && targetAdmin { adminChip }
+                if link.isConnected, let v = pcVersion, v != Link.appVersion { versionChip(v) } else if !link.isConnected, let why = offlineReason {
                     Text(why)
                         .font(.system(size: S(11.5), weight: .medium))
                         .foregroundStyle(Palette.red.opacity(0.9))
@@ -460,6 +466,24 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .disabled(adminSwitching)
         .accessibilityLabel("这个窗口是管理员权限，打不进去。点一下让电脑切到管理员身份")
+    }
+
+    /// 手机和电脑版本对不上：告诉你哪边旧了
+    private func versionChip(_ pc: Int) -> some View {
+        let phoneOld = Link.appVersion < pc
+        return Button { showSettings = true } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                Text(phoneOld ? "手机 App 旧了，要更新" : "电脑端旧了，要更新")
+            }
+            .font(.system(size: S(11.5), weight: .semibold))
+            .foregroundStyle(Palette.yellow)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Palette.yellow.opacity(0.15)))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(phoneOld ? "手机 App 版本旧了，要更新" : "电脑端版本旧了，要更新")
     }
 
     private func switchAdmin(_ on: Bool) {
@@ -1168,6 +1192,24 @@ struct ContentView: View {
                     .disabled(!link.isConnected || pcAdmin.isEmpty || adminSwitching)
                 } header: {
                     Text("电脑权限")
+                }
+                Section {
+                    LabeledContent("手机 App 版本", value: "\(Link.appVersion)")
+                    LabeledContent("电脑端版本", value: pcVersion.map { $0 == 0 ? "太旧，没有版本号" : "\($0)" } ?? "没连上")
+                    if let v = pcVersion, v != Link.appVersion {
+                        if Link.appVersion < v {
+                            SwiftUI.Link("下载最新手机安装包（在电脑上签名安装）",
+                                  destination: URL(string: "https://github.com/langhua98/voice2text/releases/latest")!)
+                        }
+                    }
+                } header: {
+                    Text("版本")
+                } footer: {
+                    Text(pcVersion.map { v in
+                        v == Link.appVersion ? "两边版本一样。"
+                        : Link.appVersion < v ? "手机 App 比电脑端旧，新功能可能用不了。在电脑上下载最新安装包，签名后装到手机上。"
+                        : "电脑端比手机 App 旧，新功能可能用不了。在电脑上重新打包电脑端。"
+                    } ?? "连上电脑后会比一比两边的版本。")
                 } footer: {
                     Text(pcAdmin == "setup"
                          ? "管理员窗口（比如「管理员: PowerShell」）里要打字、粘贴、截屏，电脑得用管理员身份。第一次打开时电脑上会弹 Windows 确认框，要在电脑上点「是」；以后手机上直接切，不会再弹。"
@@ -1495,6 +1537,8 @@ struct ContentView: View {
             adminSwitching = false
         case .tip(let t):
             showToast(t)
+        case .pcVersion(let v):
+            pcVersion = v
         case .target(let app, let title, let style):
             if app != targetApp && !targetApp.isEmpty {
                 UISelectionFeedbackGenerator().selectionChanged()   // 换了软件：轻轻震一下

@@ -7,7 +7,7 @@ name: iOS 编译
 on:
   push:
     branches: [main]   # 只有 main 出 Release，别的分支不重复编译
-    paths: ["ios/**", ".github/workflows/ios.yml"]
+    # 每次提交都编译：手机 App 的版本号 = 代码提交次数，要和电脑端对得上
   workflow_dispatch:
 
 permissions:
@@ -23,6 +23,11 @@ jobs:
       HAS_ASC: ${{ secrets.ASC_KEY_P8_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # 要完整历史才数得出提交次数
+
+      - name: 版本号（代码提交次数，和电脑端一样算）
+        run: echo "APP_VER=$(git rev-list --count HEAD)" >> $GITHUB_ENV
 
       - name: 生成 Xcode 工程
         working-directory: ${{ env.PROJ_DIR }}
@@ -37,7 +42,8 @@ jobs:
           xcodebuild build -project VoiceRemote.xcodeproj -scheme VoiceRemote \
             -configuration Release -destination 'generic/platform=iOS' \
             -derivedDataPath $RUNNER_TEMP/dd \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" | tail -n 60
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=$APP_VER | tail -n 60
           exit ${PIPESTATUS[0]}
 
       - name: 打包未签名 IPA
@@ -64,7 +70,7 @@ jobs:
           TAG=build-${{ github.run_number }}
           gh release create $TAG $RUNNER_TEMP/unsigned/VoiceRemote-unsigned.ipa \
             --repo ${{ github.repository }} --target ${{ github.sha }} \
-            --title "iOS 未签名 #${{ github.run_number }}" --notes "未签名 IPA，需要自己签名后安装" --prerelease
+            --title "iOS 版本 $APP_VER（#${{ github.run_number }}）" --notes "手机 App 版本 $APP_VER，未签名 IPA，需要自己签名后安装" --latest
           echo "直链: https://github.com/${{ github.repository }}/releases/download/$TAG/VoiceRemote-unsigned.ipa"
 
       - name: 导入证书和描述文件
@@ -110,7 +116,7 @@ jobs:
         if: env.HAS_CERT == 'true'
         working-directory: ${{ env.PROJ_DIR }}
         run: |
-          BUILD_NO=${{ github.run_number }}
+          BUILD_NO=$APP_VER
           xcodebuild archive -project VoiceRemote.xcodeproj -scheme VoiceRemote \
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath $RUNNER_TEMP/VoiceRemote.xcarchive \

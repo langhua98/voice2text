@@ -25,6 +25,8 @@ targets:
       path: Sources/Info.plist
       properties:
         CFBundleDisplayName: 语音输入
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)   # 版本号 = 代码提交次数（云端编译时传进来），和电脑端比
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSMicrophoneUsageDescription: 需要麦克风来听你说话，转成文字发到电脑。

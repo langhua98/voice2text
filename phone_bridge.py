@@ -23,12 +23,14 @@
     S X <命令>\t<说的话>              执行了语音命令（undo 要手机自己删上一句）
     S A on|off|setup                 电脑的身份：on 管理员；off 普通（手机能直接切）；setup 普通（要先在电脑上点一次"是"）
     S T <说明>                       给手机弹一个提示（不是出错）
+    S V <版本号>                     电脑端版本（代码提交次数），连上就发；手机比一比谁旧
     S X snipdone\t                   框选截图结束了（截完 / Esc / 点了别处），手机的"退出截屏"变回"截屏"
     S R <原句>\t<新句>\t<说的话>      语音改字："把 A 改成 B" 改好了
     S L <词>                          从你的改动里记住了这个词
   手机 -> 电脑（补充）
     L <原句>\t<改后>                  你在手机上改了上一句，电脑从里面学词
     CFG style 0|1                     按软件自动调整标点 关/开
+    VER <版本号>                      手机 App 版本，连上就发（老 App 不发 = 版本 0）
     CFG admin 0|1                     电脑切到普通 / 管理员身份（会重开电脑端，手机自动重连）
 手机通过扫电脑窗口里的二维码（v2t://connect?h=IP,IP&p=端口&c=配对码&n=电脑名）拿到连接信息。
 """
@@ -45,6 +47,9 @@ import urllib.parse
 import input_watch
 import smart
 from phone_asr import AudioSession, Corrector, Region
+from version import get as _get_version
+
+VERSION = _get_version()   # 版本号 = 代码提交次数；手机 App 用同一个数
 
 PORT = 47890
 
@@ -356,6 +361,7 @@ class PhoneBridge:
             lambda st: self.on_event("llm", st if self.cfg["correct"] else "已关闭"))
         self.client = None
         self.client_name = ""
+        self.phone_ver = None               # 连着的手机 App 的版本号
         self.lock = threading.Lock()
         self.send_lock = threading.Lock()
         self.sid = 0
@@ -663,6 +669,28 @@ class PhoneBridge:
                 if c:
                     self._send_where(c)   # 管理员窗口：手机上会出"切到管理员"按钮
 
+    def _phone_version(self, conn, v):
+        """手机报来的版本号（None = 超时没报）。只报一次给界面"""
+        if conn is not self.client:
+            return
+        if v is None:
+            if self.phone_ver is not None:
+                return
+            v = 0
+        try:
+            self.phone_ver = int(v)
+        except ValueError:
+            self.phone_ver = 0
+        self.on_event("version", self.version_info())
+
+    def version_info(self):
+        """{"pc": 电脑版本, "phone": 手机版本或 None（没连）, "old": "pc" / "phone" / ""（谁旧了）}"""
+        ph = self.phone_ver if self.client else None
+        old = ""
+        if ph is not None and ph != VERSION:
+            old = "phone" if ph < VERSION else "pc"
+        return {"pc": VERSION, "phone": ph, "old": old}
+
     def _send_where(self, conn):
         fg = self.fg
         self._send(conn, "S W %s\t%s\t%s\t%s" % (_escape(fg["app"]), _escape(fg["title"]), self._style(),
@@ -762,6 +790,7 @@ class PhoneBridge:
             with self.lock:
                 old = self.client
                 self.client, self.client_name = conn, name
+                self.phone_ver = None
             if old:  # 只保留一部手机
                 try:
                     old.close()
@@ -775,6 +804,9 @@ class PhoneBridge:
             self.on_event("connected", name)
             self._send_where(conn)
             self._send(conn, "S A " + self.admin_state())
+            self._send(conn, "S V %d" % VERSION)
+            # 手机 3 秒内没报版本：是加版本号之前的老 App，当作版本 0
+            threading.Timer(3, lambda c=conn: self._phone_version(c, None)).start()
             self.corrector.warm()   # 模型闲置被释放了的话，趁手机刚连上先加载回来
             for raw in f:
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -887,6 +919,8 @@ class PhoneBridge:
                         msg = self.on_admin(v.strip() == "1")
                         if msg:
                             self._send(conn, "S T " + _escape(msg))
+                elif cmd == "VER":
+                    self._phone_version(conn, arg.strip())
                 elif cmd == "PING":
                     self._send(conn, "PONG")
         except (OSError, ValueError):

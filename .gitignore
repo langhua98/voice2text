@@ -19,3 +19,6 @@ ios/signing/
 ios/VoiceRemote/*.xcodeproj
 ios/VoiceRemote/Sources/Info.plist
 dist_new/
+
+# 打包时生成的版本号
+_version.py

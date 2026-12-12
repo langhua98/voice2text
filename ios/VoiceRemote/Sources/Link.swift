@@ -54,6 +54,7 @@ final class Link: ObservableObject {
         case windowAdmin(Bool)                       // S W 第 4 段：前台是管理员窗口，现在打不进去
         case adminState(String)                      // S A：电脑身份 on / off / setup
         case tip(String)                             // S T：电脑发来的提示（不是出错）
+        case pcVersion(Int)                          // S V：电脑端版本号（代码提交次数）
     }
 
     /// 收到电脑识别的消息（主线程）
@@ -408,6 +409,7 @@ final class Link: ObservableObject {
                     save(t)
                 }
                 state = .connected(name.isEmpty ? (target?.name ?? "电脑") : name)
+                write("VER \(Link.appVersion)")   // 告诉电脑手机 App 是哪个版本
                 lastRx = Date()
                 pingTimer?.invalidate()
                 pingTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -471,6 +473,8 @@ final class Link: ObservableObject {
             onMessage(.adminState(String(rest).trimmingCharacters(in: .whitespaces)))
         case "T":
             onMessage(.tip(Link.unescape(String(rest))))
+        case "V":
+            onMessage(.pcVersion(Int(String(rest).trimmingCharacters(in: .whitespaces)) ?? 0))
         case "F", "C":
             let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
             guard let first = parts.first, let id = Int(first) else { return }
@@ -502,6 +506,9 @@ final class Link: ObservableObject {
     /// 你在手机上改了上一句：电脑从改动里学词
     func learn(old: String, new: String) { send("L " + Link.escape(old) + "\t" + Link.escape(new)) }
     /// 按软件自动调整标点 开/关
+    /// 手机 App 版本 = 代码提交次数（云端编译时写进 CFBundleVersion），和电脑端是同一个数
+    static let appVersion: Int = Int(Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "") ?? 0
+
     func setAutoStyle(_ on: Bool) { send("CFG style " + (on ? "1" : "0")) }
     /// 电脑切到管理员 / 普通身份（电脑端会重开，连接断一下再自动连回来）
     func setAdmin(_ on: Bool) { send("CFG admin " + (on ? "1" : "0")) }

@@ -919,6 +919,9 @@ class Core:
                 if prev and prev != rec["text"]:
                     self.overlay.post("fix", (prev, rec["text"]))
             return
+        if kind == "version":                    # 手机报了版本：两边对不上就在界面上提示
+            self.call("version", data)
+            return
         if kind == "level":                      # 手机传来的声音有多大（悬浮条的音量条）
             self.overlay.post("level", data)
             return
@@ -928,6 +931,8 @@ class Core:
             self.overlay.post("command", data)
         elif kind in ("connected", "disconnected", "paused"):
             self.update_tray()
+            if kind == "disconnected":
+                self.call("version", self.phone.version_info())
             if kind != "paused":
                 self.call("phones", self.phone.phones())
         self.call("phone", kind, data)
@@ -1198,6 +1203,7 @@ class Api:
                          for k, v in smart.COMMANDS.items()],
             "apps": apps, "styles": smart.STYLE_NAMES, "autostart": get_autostart(),
             "admin": bool(p.cfg.get("admin")), "is_admin": smart.is_admin(),
+            "version": p.version_info(),
             "frozen": bool(getattr(sys, "frozen", False)),
         }
 
@@ -1320,6 +1326,13 @@ class Api:
     # ----- 其他 -----
     def toggle(self):
         self._core.toggle()
+
+    def open_url(self, url):
+        """用默认浏览器打开链接（只开 GitHub 上本项目的下载页）"""
+        if isinstance(url, str) and url.startswith("https://github.com/langhua98/voice2text/"):
+            os.startfile(url)
+            return True
+        return False
 
     def copy(self, text):
         return set_clipboard(text or "")

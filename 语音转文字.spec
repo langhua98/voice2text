@@ -1,5 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_dynamic_libs
+import version
+print("打包版本:", version.write_frozen())   # 版本号 = 代码提交次数，写进 _version.py 一起打包
 
 binaries = []
 binaries += collect_dynamic_libs('sherpa_onnx')
@@ -11,7 +13,7 @@ a = Analysis(
     pathex=[],
     binaries=binaries,
     datas=[('models', 'models'), ('ui.html', '.'), ('overlay.html', '.'), ('icon.ico', '.')],  # overlay.html 是说话时的悬浮条
-    hiddenimports=['segno'],  # 生成手机扫的二维码
+    hiddenimports=['segno', '_version'],  # segno 生成手机扫的二维码；_version 是版本号
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

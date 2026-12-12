@@ -58,6 +58,12 @@ svg { display: block; flex: none; }
 .dot.yellow { background: var(--yellow); }
 @keyframes blink { 50% { opacity: .35; } }
 #pTarget { flex: 1 1 200px; }
+/* 手机和电脑版本对不上 */
+.verbar { display: flex; align-items: center; gap: 10px; padding: 8px 16px; font-size: 13px;
+  background: color-mix(in srgb, var(--yellow) 14%, transparent); border-bottom: 1px solid color-mix(in srgb, var(--yellow) 35%, transparent); }
+.verbar b { color: var(--yellow); }
+.verbar .grow { flex: 1; min-width: 0; }
+.verbar.hidden { display: none; }
 .badge {
   font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px;
   background: var(--card-2); color: var(--muted); flex: none;
@@ -297,6 +303,10 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
     </button>
   </div>
 </header>
+<div class="verbar hidden" id="verBar">
+  <span class="grow" id="verText"></span>
+  <button class="btn sm" id="verGet">下载最新手机安装包</button>
+</div>
 
 <div class="body">
   <nav id="nav">
@@ -443,7 +453,7 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
     <!-- 通用 -->
     <section class="page" id="p-gen">
       <h1>通用</h1>
-      <div class="sub">&nbsp;</div>
+      <div class="sub" id="verInfo">&nbsp;</div>
       <div class="card">
         <div class="set">
           <div class="t"><b>开机自动启动</b><span>开机后直接缩在右下角托盘里，不弹窗口</span></div>
@@ -887,6 +897,23 @@ $('autostart').onchange = async () => {
   const on = await api().set_autostart($('autostart').checked);
   $('autostart').checked = on; toast(on ? '开机会自动启动（缩在托盘里）' : '已关闭开机自启');
 };
+// ---------- 版本：手机和电脑对不上就提示旧的那边更新 ----------
+const IPA_URL = 'https://github.com/langhua98/voice2text/releases/latest/download/VoiceRemote-unsigned.ipa';
+function drawVersion(v) {
+  if (!v) return;
+  $('verInfo').textContent = '电脑端版本 ' + v.pc + (v.phone != null ? '　·　手机 App 版本 ' + (v.phone || '太旧，没有版本号') : '');
+  const bar = $('verBar');
+  bar.classList.toggle('hidden', !v.old);
+  $('verGet').classList.toggle('hidden', v.old !== 'phone');
+  if (v.old === 'phone') {
+    $('verText').innerHTML = '<b>手机 App 要更新了</b>　手机 ' + (v.phone ? '版本 ' + v.phone : '是老版本') +
+      '，电脑 版本 ' + v.pc + '。两边版本一样，新功能才都能用。';
+  } else if (v.old === 'pc') {
+    $('verText').innerHTML = '<b>电脑端要更新了</b>　电脑 版本 ' + v.pc + '，手机 版本 ' + v.phone +
+      '。重新打包电脑端（找 Claude 说一声「打包电脑端」）。';
+  }
+}
+$('verGet').onclick = () => api() && api().open_url(IPA_URL);
 $('admin').onchange = async () => {
   if (!api()) return;
   const want = $('admin').checked;
@@ -1018,6 +1045,7 @@ const app = {
       : '<div class="muted">还没有手机连过。</div>';
   },
   autostart(on) { $('autostart').checked = !!on; },
+  version(v) { drawVersion(v); },
   overlay_pos(v) { $('ovPos').value = v; if (S.cfg) S.cfg.overlay_xy = S.cfg.overlay_xy || [0.5, 0.5]; toast('记住了，说话时悬浮条就在这里'); },
   toast,
   hotkeyFailed() { $('hkTip').textContent = '快捷键启动失败（可能被安全软件拦了），请点顶部的麦克风按钮开始 / 停止'; $('hkTip').style.color = 'var(--red)'; },
@@ -1031,6 +1059,7 @@ function applyBoot(b) {
   drawLlm(b.llm); app.phones(b.phones); app.setState(b.state);
   if (b.hotkey_failed) app.hotkeyFailed();
   $('fixOn').checked = b.cfg.correct; $('autoStyle').checked = b.cfg.auto_style; $('paraGap').value = b.cfg.para_gap;
+  drawVersion(b.version);
   $('admin').checked = b.admin;
   if (b.is_admin) $('adminDesc').textContent = '现在就是管理员身份：管理员窗口里也能打字、粘贴、截屏';
   $('autostart').checked = b.autostart; $('closeTray').checked = b.cfg.close_to_tray;
