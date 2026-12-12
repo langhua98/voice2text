@@ -640,7 +640,7 @@ struct ContentView: View {
         let big: String
         let small: String
         switch st {
-        case .ready: big = "按住说话"; small = "轻点一直听 · ← 撤销  回车 →"
+        case .ready: big = "按住说话"; small = "←撤销 →换行 ↑发送 · 两指移光标"
         case .listening:
             if awaiting && !micRunning { big = "识别中…"; small = "马上就好" }
             else { big = "正在听…"; small = holding ? "松开结束" : "轻点结束" }
@@ -682,10 +682,12 @@ struct ContentView: View {
         .animation(.easeOut(duration: 0.12), value: pressStart != nil)
         .animation(.easeInOut(duration: 0.25), value: st)
         .contentShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in padDown() }
-                .onEnded { v in padUp(v.translation) })
+        .overlay(
+            PadTouches(onDown: { padDown() },
+                       onUp: { m in padUp(m) },
+                       onTwoFingers: { cursorBegin() },
+                       onTwoFingersEnd: { cursorEnd() },
+                       onCursor: { k in link.key(k) }))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(micRunning ? "结束说话" : "开始说话")
         .accessibilityAddTraits(.isButton)
@@ -711,11 +713,21 @@ struct ContentView: View {
     private func padUp(_ move: CGSize = .zero) {
         let held = Date().timeIntervalSince(pressStart ?? Date())
         pressStart = nil
-        // 快速左右划：左划撤销、右划回车（不当说话）
-        if held < 0.8, abs(move.width) > 70, abs(move.width) > abs(move.height) * 1.5 {
+        // 快速划（不当说话）：左划撤销、右划换行、上划发送
+        let horiz = abs(move.width) > 70 && abs(move.width) > abs(move.height) * 1.5
+        let up = move.height < -70 && abs(move.height) > abs(move.width) * 1.5
+        if held < 0.8, horiz || up {
             if !pressWasRunning { stopMic() }
-            if move.width < 0 { undo() } else { pressKey("enter") }
-            showToast(move.width < 0 ? "撤销" : "回车")
+            if up {
+                pressKey("enter")
+                showToast("发送")
+            } else if move.width < 0 {
+                undo()
+                showToast("撤销")
+            } else {
+                pressKey("newline")   // 聊天软件里是 Shift+回车（换行不发送），别的软件就是回车
+                showToast("换行")
+            }
             return
         }
         if pressWasRunning {
@@ -726,6 +738,19 @@ struct ContentView: View {
         if pressWasRunning || held >= 0.35 {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
+    }
+
+    /// 两根手指放上来：不说话了，改成移动光标
+    private func cursorBegin() {
+        if !pressWasRunning { stopMic() }
+        pressStart = nil
+        tailIntact = false   // 光标动了，不能再退格替换上一句
+        snipping = false
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func cursorEnd() {
+        pressStart = nil
     }
 
     // MARK: 按键
@@ -834,7 +859,7 @@ struct ContentView: View {
                             Text("全选 · 复制 · 粘贴 · 剪切 · 保存一下")
                             Text("截屏 · 退出截图")
                             Text("把「明天」改成「后天」：改上一句")
-                            Text("说话板：左划撤销，右划回车")
+                            Text("说话板：左划撤销，右划换行，上划发送；两根手指上下左右划移动光标")
                         }
                         .font(.footnote)
                         .foregroundStyle(.secondary)
