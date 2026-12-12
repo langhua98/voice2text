@@ -17,6 +17,14 @@
     S F <编号> <文字>        这句说完了（已经打到电脑上）
     S C <编号> <文字>        AI 纠错后的这句（电脑上已经替换好）
     S E <说明>               出错提示
+  电脑 -> 手机（两种识别方式都有）
+    S W <软件>\t<窗口标题>\t<风格>   字会打到哪儿（前台窗口变了就发）
+    S X <命令>\t<说的话>              执行了语音命令（undo 要手机自己删上一句）
+    S R <原句>\t<新句>\t<说的话>      语音改字："把 A 改成 B" 改好了
+    S L <词>                          从你的改动里记住了这个词
+  手机 -> 电脑（补充）
+    L <原句>\t<改后>                  你在手机上改了上一句，电脑从里面学词
+    CFG style 0|1                     按软件自动调整标点 关/开
 手机通过扫电脑窗口里的二维码（v2t://connect?h=IP,IP&p=端口&c=配对码&n=电脑名）拿到连接信息。
 """
 import ctypes
@@ -30,6 +38,7 @@ import time
 import urllib.parse
 
 import input_watch
+import smart
 from phone_asr import AudioSession, Corrector, Region
 
 PORT = 47890
@@ -42,7 +51,11 @@ VK = {"enter": 0x0D, "backspace": 0x08, "space": 0x20, "tab": 0x09, "escape": 0x
 # 组合键：依次按下，再倒序松开。screenshot = Win+Shift+S（Windows 自带框选截图）
 COMBO = {"screenshot": [0x5B, 0x10, 0x53],  # Win+Shift+S
          "copy": [0x11, 0x43],                # Ctrl+C
-         "paste": [0x11, 0x56]}               # Ctrl+V
+         "paste": [0x11, 0x56],               # Ctrl+V
+         "cut": [0x11, 0x58],                 # Ctrl+X
+         "selectall": [0x11, 0x41],           # Ctrl+A
+         "save": [0x11, 0x53],                # Ctrl+S
+         "shiftenter": [0x10, 0x0D]}          # Shift+Enter（聊天软件里换行不发送）
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -91,6 +104,10 @@ def focus_target():
     tid = user32.GetWindowThreadProcessId(fg, None)
     focus = info.hwndFocus if tid and user32.GetGUIThreadInfo(tid, ctypes.byref(info)) else None
     return (fg, focus)
+
+
+def smart_focus():
+    return focus_target()
 
 
 def _key(vk=0, scan=0, flags=0):
@@ -200,7 +217,10 @@ def _config_path():
     return os.path.join(d, "phone.json")
 
 
-DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": []}
+DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": [],
+            "auto_style": True,      # 按软件自动调整标点
+            "learned": {},           # "错词|对词" -> 改过几次
+            "replace": {}}           # 改过两次以上的：以后直接替换
 
 
 def load_config():
@@ -307,14 +327,20 @@ class PhoneBridge:
         self.fails = []                        # 最近输错配对码的时间
         self.locked_until = 0
         self.text_skip = False                 # 手机识别模式：这句被你打断了，剩下的不打
+        self.cmd_hold = False                  # 手机识别模式：这句像命令，先没打出来
+        self.fg = smart.foreground()           # 前台窗口（字会打到哪儿）
+        self.last_text = None                  # 最后打上去的一句（语音改字用）
+        self.last_epoch = -1
+        self.last_focus = None
 
     # ----- 纠错设置（界面调用）-----
     def settings(self):
         return {"correct": self.cfg["correct"], "model": self.cfg["model"],
-                "words": self.cfg["words"], "status": self.corrector.status}
+                "words": self.cfg["words"], "status": self.corrector.status,
+                "auto_style": self.cfg["auto_style"]}
 
     def set_settings(self, s):
-        for k in ("correct", "model", "words"):
+        for k in ("correct", "model", "words", "auto_style"):
             if k in s:
                 self.cfg[k] = s[k]
         save_config(self.cfg)
@@ -339,11 +365,15 @@ class PhoneBridge:
 
     # ----- 电脑识别的结果 -----
     def _asr_partial(self, conn, text):
-        self.region.set_partial(text)
+        # 像命令的开头（"回车""删掉上一句"）先不打，免得字闪一下又删掉
+        self.region.set_partial("" if smart.maybe_command(text) else self._fmt(text, False))
         self._send(conn, "S P " + _escape(text))
         self.on_event("partial", text)
 
     def _asr_final(self, conn, text):
+        if self._special(conn, text, lambda: self.region.set_partial("")):
+            return
+        text = self._fmt(text, True)
         self.sid += 1
         sid = self.sid
         fix = bool(self.cfg["correct"])
@@ -354,6 +384,10 @@ class PhoneBridge:
             ctx = self.context[-2:]
 
             def done(i, new):
+                if new:
+                    new = self._fmt(new, True)
+                    if self.last_text == text:
+                        self.last_text = new
                 if self.region.settle(i, new) and new:
                     self._send(conn, "S C %d %s" % (i, _escape(new)))
                     self.on_event("corrected", {"id": i, "text": new})
@@ -361,6 +395,125 @@ class PhoneBridge:
 
             self.corrector.submit(sid, text, ctx, done)
         self.context = (self.context + [text])[-5:]
+        if typed:
+            self._mark_last(text)
+
+    # ----- 聪明的部分：按软件调标点、语音命令、语音改字、学词 -----
+    def _style(self):
+        return self.fg.get("style", "normal") if self.cfg.get("auto_style", True) else "normal"
+
+    def _fmt(self, text, final):
+        """学过的词直接换掉，再按当前软件调整标点"""
+        return smart.styled(smart.apply_replacements(text, self.cfg.get("replace")), self._style(), final)
+
+    def _mark_last(self, text):
+        """记下最后打上去的一句，之后可以说"把 A 改成 B"来改它"""
+        self.last_text = text
+        self.last_epoch = self.typer.epoch
+        self.last_focus = smart_focus()
+
+    def _forget_last(self):
+        self.last_text = None
+
+    def _special(self, conn, text, clear_partial):
+        """语音命令 / 语音改字：处理了返回 True（这句话不当文字打出去）"""
+        cmd = smart.command(text)
+        if cmd:
+            clear_partial()
+            self._do_cmd(conn, cmd, text)
+            self.on_event("partial", "")
+            return True
+        ed = smart.edit_command(text)
+        if ed:
+            clear_partial()
+            if self._edit_last(conn, ed[0], ed[1], text):
+                self.on_event("partial", "")
+                return True
+            # 上一句里没有这个词，或者改不了（你动过键盘鼠标）：就当普通的一句话
+        return False
+
+    def _do_cmd(self, conn, cmd, spoken):
+        kind, name = cmd
+        if kind == "newline":
+            name = "shiftenter" if self._style() == "chat" else "enter"
+            kind = "key"
+        if kind == "key":
+            self.region.reset()
+            self.typer.key(name)
+        self._forget_last()
+        label = "newline" if cmd[0] == "newline" else name
+        self._send(conn, "S X %s\t%s" % (label, _escape(spoken)))
+        self.on_event("command", smart.LABELS.get(label, label))
+
+    def _edit_last(self, conn, a, b, spoken):
+        """把上一句里的 a 换成 b：电脑上只退格改动的部分，再补上新字"""
+        got = self.region.replace_last(a, b)      # 电脑识别：上一句可能还在等纠错，直接在里面改
+        if got:
+            old, new = got
+        else:
+            old = self.last_text
+            if not old or a not in old or self.typer.typed:
+                return False
+            if self.typer.epoch != self.last_epoch or smart_focus() != self.last_focus:
+                return False                      # 你动过键盘鼠标或换了输入框：光标不一定还在句尾
+            new = old.replace(a, b, 1)
+            n = 0
+            while n < min(len(old), len(new)) and old[n] == new[n]:
+                n += 1
+            self.typer.backspace(len(old) - n)
+            self.typer.update(new[n:], final=True)
+        self._mark_last(new)
+        self.context = [new if c == old else c for c in self.context]
+        self._send(conn, "S R %s\t%s\t%s" % (_escape(old), _escape(new), _escape(spoken)))
+        self.on_event("corrected", {"id": None, "text": new})
+        self._learn(old, new, quiet=True)
+        return True
+
+    def _learn(self, old, new, quiet=False):
+        """你改了一句话：从改动里找出"词"。新词加进常用词（AI 纠错会照它改）；
+        同样的改动出现两次，以后直接替换"""
+        pairs = smart.learn(old, new)
+        if not pairs:
+            return []
+        added = []
+        with self.lock:
+            for a, b in pairs:
+                key = a + "|" + b
+                n = self.cfg["learned"].get(key, 0) + 1
+                self.cfg["learned"][key] = n
+                if n >= 2 and a not in b:
+                    self.cfg["replace"][a] = b
+                if not quiet and b not in self.cfg["words"]:
+                    self.cfg["words"].append(b)
+                    added.append(b)
+            self.cfg["words"] = self.cfg["words"][-200:]
+            save_config(self.cfg)
+        if added:
+            self.on_event("words", self.cfg["words"])
+        return added
+
+    def _watch_focus(self):
+        """前台窗口变了就告诉手机：字会打到哪儿"""
+        last = None
+        while True:
+            time.sleep(0.4)
+            try:
+                fg = smart.foreground()
+            except Exception:
+                continue
+            if fg.get("exe") == "语音转文字":
+                continue          # 点了这个程序自己的窗口，不算换了地方
+            self.fg = fg
+            key = (fg["exe"], fg["title"], self._style())
+            if key != last:
+                last = key
+                c = self.client
+                if c:
+                    self._send_where(c)
+
+    def _send_where(self, conn):
+        fg = self.fg
+        self._send(conn, "S W %s\t%s\t%s" % (_escape(fg["app"]), _escape(fg["title"]), self._style()))
 
     # ----- 配对码防暴力猜 -----
     MAX_FAILS, FAIL_WINDOW, LOCK_SECS = 10, 600, 300
@@ -406,6 +559,7 @@ class PhoneBridge:
     def start(self):
         threading.Thread(target=self._serve, daemon=True).start()
         threading.Thread(target=self._watch_ips, daemon=True).start()
+        threading.Thread(target=self._watch_focus, daemon=True).start()
         threading.Thread(target=self._check_llm, daemon=True).start()  # 提前把纠错模型加载好
         if not input_watch.start(self.typer.user_input):
             self.on_event("error", "没能监听键盘鼠标：说话时请别动键盘鼠标，免得删错字")
@@ -459,6 +613,7 @@ class PhoneBridge:
             conn.sendall(("OK %s\n" % socket.gethostname()).encode("utf-8"))
             conn.settimeout(None)
             self.on_event("connected", name)
+            self._send_where(conn)
             self.corrector.warm()   # 模型闲置被释放了的话，趁手机刚连上先加载回来
             for raw in f:
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -488,7 +643,8 @@ class PhoneBridge:
                         self.typer.typed = ""
                         self.text_skip = True
                     if not self.text_skip:
-                        self.typer.update(text, final=False)
+                        # 像命令的开头先不打
+                        self.typer.update("" if smart.maybe_command(text) else self._fmt(text, False), final=False)
                     self.on_event("partial", text)
                 elif cmd == "F":
                     text = _unescape(arg)
@@ -498,24 +654,39 @@ class PhoneBridge:
                         self.text_skip = True
                     if self.text_skip:
                         self.text_skip = False
-                    else:
+                    elif not self._special(conn, text, lambda: self.typer.update("", final=True)):
+                        text = self._fmt(text, True)
                         self.typer.update(text, final=True)
+                        self._mark_last(text)
                     self.on_event("final", {"id": None, "text": text})
                 elif cmd == "X":
                     if session:
                         session.drop()
                     self.region.set_partial("")
+                    self._forget_last()
                     self.typer.cancel()
                     self.region.reset()
                     self.on_event("partial", "")
                 elif cmd == "K":
                     self.region.reset()
                     self.text_skip = False
+                    self._forget_last()
                     self.typer.key(arg.strip())
                 elif cmd == "D" and arg.strip().isdigit():
                     self.region.reset()
                     self.text_skip = False
+                    self._forget_last()
                     self.typer.backspace(int(arg))
+                elif cmd == "L":
+                    old, _, new = arg.partition("\t")
+                    for w in self._learn(_unescape(old), _unescape(new)):
+                        self._send(conn, "S L " + _escape(w))
+                elif cmd == "CFG":
+                    k, _, v = arg.partition(" ")
+                    if k == "style":
+                        self.cfg["auto_style"] = v.strip() == "1"
+                        save_config(self.cfg)
+                        self._send_where(conn)
                 elif cmd == "PING":
                     self._send(conn, "PONG")
         except (OSError, ValueError):

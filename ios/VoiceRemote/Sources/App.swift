@@ -40,6 +40,7 @@ struct ContentView: View {
     @AppStorage("onDevice") private var onDevice = true
     @AppStorage("silence") private var silence = 1.0     // 停顿多少秒算一句话说完
     @AppStorage("clipSeen") private var clipSeen = -1    // 这次剪贴板内容已经处理过（发过 / 关掉 / 自己复制的）
+    @AppStorage("autoStyle") private var autoStyle = true // 按电脑上的软件自动调整标点
     @Environment(\.scenePhase) private var phase
 
     @State private var history: [Line] = ContentView.loadHistory()
@@ -47,6 +48,9 @@ struct ContentView: View {
     @State private var serverError: String?             // 电脑发来的出错提示（S E）
     @State private var flashIDs: Set<UUID> = []         // 刚被 AI 纠错的句子，短暂高亮
     @State private var pcName = ""
+    @State private var targetApp = ""                   // 字会打到哪儿：电脑上的软件
+    @State private var targetTitle = ""                 // 窗口标题（聊天对象、网页、文件名）
+    @State private var targetStyle = "normal"           // chat / code / normal
     @State private var everConnected = false            // 这次打开后连上过：断线时留在说话页显示「连接中…」
     @State private var showSettings = false
     @State private var showScanner = false
@@ -126,6 +130,7 @@ struct ContentView: View {
             if case let .connected(name) = s {
                 pcName = name
                 everConnected = true
+                link.setAutoStyle(autoStyle)
                 checkClipboard()
             } else {
                 stopMic()
@@ -142,6 +147,7 @@ struct ContentView: View {
         .onChange(of: onDevice) { v in speech.preferOnDevice = v }
         .onChange(of: silence) { v in speech.silence = v }
         .onChange(of: engine) { _ in stopMic(); pcCurrent = ""; serverError = nil }
+        .onChange(of: autoStyle) { v in link.setAutoStyle(v) }
         .onChange(of: history) { h in ContentView.saveHistory(h) }
     }
 
@@ -245,16 +251,19 @@ struct ContentView: View {
             .accessibilityLabel("设置")
 
             Spacer()
-            HStack(spacing: 7) {
-                if !link.isConnected {
-                    ProgressView().tint(.white).scaleEffect(0.8)
+            VStack(spacing: 2) {
+                HStack(spacing: 7) {
+                    if !link.isConnected {
+                        ProgressView().tint(.white).scaleEffect(0.8)
+                    }
+                    Text(titleText)
                 }
-                Text(titleText)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .animation(.easeInOut(duration: 0.15), value: titleText)
+                if link.isConnected && !targetApp.isEmpty { targetLine }
             }
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(.white)
             .lineLimit(1)
-            .animation(.easeInOut(duration: 0.15), value: titleText)
             Spacer()
 
             Button { confirmDisconnect = true } label: {
@@ -269,6 +278,30 @@ struct ContentView: View {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .frame(height: 56)
+    }
+
+    /// 字会打到哪儿：电脑上当前的软件和窗口
+    private var targetLine: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "arrow.turn.down.right")
+                .font(.system(size: 9, weight: .bold))
+            Text(targetTitle.isEmpty ? targetApp : targetApp + " · " + targetTitle)
+                .truncationMode(.tail)
+            if autoStyle && targetStyle != "normal" {
+                Text(targetStyle == "chat" ? "聊天" : "代码")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.white.opacity(0.14)))
+            }
+        }
+        .font(.system(size: 11.5, weight: .medium))
+        .foregroundStyle(Palette.sec)
+        .frame(maxWidth: 230)
+        .id(targetApp + targetTitle)
+        .transition(.opacity)
+        .animation(.easeInOut(duration: 0.2), value: targetApp + targetTitle)
+        .accessibilityLabel("字会打到 \(targetApp) \(targetTitle)")
     }
 
     private var titleText: String {
@@ -560,7 +593,7 @@ struct ContentView: View {
         let big: String
         let small: String
         switch st {
-        case .ready: big = "按住说话"; small = "松开结束 · 轻点一直听"
+        case .ready: big = "按住说话"; small = "轻点一直听 · ← 撤销  回车 →"
         case .listening:
             if awaiting && !micRunning { big = "识别中…"; small = "马上就好" }
             else { big = "正在听…"; small = holding ? "松开结束" : "轻点结束" }
@@ -605,7 +638,7 @@ struct ContentView: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { _ in padDown() }
-                .onEnded { _ in padUp() })
+                .onEnded { v in padUp(v.translation) })
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(micRunning ? "结束说话" : "开始说话")
         .accessibilityAddTraits(.isButton)
@@ -628,9 +661,16 @@ struct ContentView: View {
         if !micRunning { startMic() }
     }
 
-    private func padUp() {
+    private func padUp(_ move: CGSize = .zero) {
         let held = Date().timeIntervalSince(pressStart ?? Date())
         pressStart = nil
+        // 快速左右划：左划撤销、右划回车（不当说话）
+        if held < 0.8, abs(move.width) > 70, abs(move.width) > abs(move.height) * 1.5 {
+            if !pressWasRunning { stopMic() }
+            if move.width < 0 { undo() } else { pressKey("enter") }
+            showToast(move.width < 0 ? "撤销" : "回车")
+            return
+        }
         if pressWasRunning {
             stopMic(wait: true)               // 一直听的时候轻点：结束
         } else if held >= 0.35 {
@@ -724,6 +764,27 @@ struct ContentView: View {
                     Text("说话中间停顿超过这个时间，就把这句话定下来，接着听下一句。")
                 }
                 }
+                Section {
+                    Toggle("按电脑上的软件调整标点", isOn: $autoStyle)
+                } header: {
+                    Text("智能")
+                } footer: {
+                    Text("微信、QQ 等聊天软件：句尾不加句号，说“换行”是 Shift+回车。写代码和命令行：用英文标点。顶部会显示字会打到哪个软件。\n在手机上改过的词，电脑会记住，下次就认对了。")
+                }
+                Section {
+                    DisclosureGroup("语音命令（整句只说这几个字才算）") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("回车 · 发送 · 换行 · 空格 · 退格")
+                            Text("删掉上一句 · 撤销")
+                            Text("全选 · 复制 · 粘贴 · 剪切 · 保存一下")
+                            Text("截屏 · 退出截图")
+                            Text("把「明天」改成「后天」：改上一句")
+                            Text("说话板：左划撤销，右划回车")
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    }
+                }
                 Section("记录") {
                     Button {
                         showSettings = false   // 关掉设置页才看得到「已复制」提示
@@ -794,6 +855,7 @@ struct ContentView: View {
             if t.isEmpty {
                 history.remove(at: i)
             } else if history[i].text != t {
+                link.learn(old: history[i].text, new: t)   // 电脑从你的改动里学词，下次就认对了
                 history[i].text = t
                 history[i].sid = nil      // 自己改过了，之后电脑的纠错不再覆盖它
             }
@@ -961,7 +1023,55 @@ struct ContentView: View {
             serverError = e
             awaiting = false
             recorder.stop()
+        case .target(let app, let title, let style):
+            if app != targetApp && !targetApp.isEmpty {
+                UISelectionFeedbackGenerator().selectionChanged()   // 换了软件：轻轻震一下
+            }
+            targetApp = app
+            targetTitle = title
+            targetStyle = style
+        case .command(let name, let spoken):
+            dropSpoken(spoken)
+            switch name {
+            case "undo": undo()
+            case "screenshot":
+                snipping = true
+                snipToken += 1
+                let tk = snipToken
+                DispatchQueue.main.asyncAfter(deadline: .now() + 20) { if snipToken == tk { snipping = false } }
+            default:
+                snipping = false
+                tailIntact = false
+            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showToast("语音命令：" + (Self.commandNames[name] ?? name))
+        case .replaced(let old, let new, let spoken):
+            dropSpoken(spoken)
+            if let i = history.lastIndex(where: { $0.text == old }) {
+                history[i].text = new
+                history[i].sid = nil
+                let uid = history[i].id
+                flashIDs.insert(uid)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { flashIDs.remove(uid) }
+            }
+            tailIntact = true
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            showToast("已改好")
+        case .learned(let w):
+            showToast("记住了：" + w)
         }
+    }
+
+    private static let commandNames = ["enter": "回车", "newline": "换行", "space": "空格", "backspace": "退格",
+                                       "tab": "Tab", "undo": "删掉上一句", "selectall": "全选", "copy": "复制",
+                                       "paste": "粘贴", "cut": "剪切", "save": "保存", "screenshot": "截屏",
+                                       "escape": "Esc"]
+
+    /// 语音命令 / 语音改字那句话本身不算记录：手机识别时它已经进了记录，删掉；电脑识别时清掉正在说的
+    private func dropSpoken(_ spoken: String) {
+        pcCurrent = ""
+        awaiting = false
+        if !usePC, let last = history.last, last.text == spoken { history.removeLast() }
     }
 
     /// 正在说的那句没说完：整句撤掉；否则删掉上一句打出去的字

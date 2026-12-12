@@ -329,6 +329,13 @@ const app = {
     } else if (kind === 'llm') {
       $('fixStatus').textContent = d;
       $('fixStatus').classList.toggle('ok', d.startsWith('就绪'));
+    } else if (kind === 'words') {
+      // 从手机上的改动里学到了新词
+      $('fixWords').value = (d || []).join('\n');
+      app.toast('记住了新词：' + (d || []).slice(-1)[0]);
+    } else if (kind === 'command') {
+      live.textContent = '';
+      app.toast('语音命令：' + d, 1500);
     } else if (kind === 'error') {
       app.toast(d, 5000);
     }

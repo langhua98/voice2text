@@ -47,6 +47,10 @@ final class Link: ObservableObject {
         case final(Int, String)           // S F：这句说完了（已打到电脑上）
         case corrected(Int, String)       // S C：AI 纠错后的这句（电脑上已替换）
         case error(String)                // S E：出错提示
+        case target(String, String, String)          // S W：字会打到哪儿（软件、窗口标题、风格）
+        case command(String, String)                 // S X：执行了语音命令（命令名、说的话）
+        case replaced(String, String, String)        // S R：语音改字（原句、新句、说的话）
+        case learned(String)                         // S L：记住了一个词
     }
 
     /// 收到电脑识别的消息（主线程）
@@ -436,6 +440,16 @@ final class Link: ObservableObject {
             onMessage(.partial(Link.unescape(String(rest))))
         case "E":
             onMessage(.error(Link.unescape(String(rest))))
+        case "W", "X", "R":
+            let f = String(rest).components(separatedBy: "\t").map(Link.unescape)
+            func at(_ i: Int) -> String { i < f.count ? f[i] : "" }
+            switch kind {
+            case "W": onMessage(.target(at(0), at(1), at(2)))
+            case "X": onMessage(.command(at(0), at(1)))
+            default: onMessage(.replaced(at(0), at(1), at(2)))
+            }
+        case "L":
+            onMessage(.learned(Link.unescape(String(rest))))
         case "F", "C":
             let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
             guard let first = parts.first, let id = Int(first) else { return }
@@ -464,6 +478,10 @@ final class Link: ObservableObject {
     func backspace(_ n: Int) { if n > 0 { send("D \(n)") } }
     /// enter / backspace / space / tab
     func key(_ name: String) { send("K " + name) }
+    /// 你在手机上改了上一句：电脑从改动里学词
+    func learn(old: String, new: String) { send("L " + Link.escape(old) + "\t" + Link.escape(new)) }
+    /// 按软件自动调整标点 开/关
+    func setAutoStyle(_ on: Bool) { send("CFG style " + (on ? "1" : "0")) }
 
     private func send(_ line: String) {
         guard isConnected else { return }

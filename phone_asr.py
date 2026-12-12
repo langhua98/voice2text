@@ -89,6 +89,20 @@ class Region:
                     return True
             return False  # 已经换了输入框或你动过键盘鼠标，这句不管了
 
+    def replace_last(self, a, b):
+        """语音改字：上一句还没定下来（在等纠错）的话直接在里面改，返回 (原句, 新句)；改不了返回 None"""
+        with self.lock:
+            self._check()
+            for s in reversed(self.segs):
+                if a in s[1]:
+                    old = s[1]
+                    s[1] = old.replace(a, b, 1)
+                    s[0] = None           # 你亲口改过了，纠错结果不再覆盖它
+                    s[2] = True
+                    self._render()
+                    return old, s[1]
+            return None
+
     def reset(self):
         with self.lock:
             self.segs = []
