@@ -853,6 +853,10 @@ struct ContentView: View {
         .accessibilityLabel(micRunning ? "结束说话" : "开始说话")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { micRunning ? stopMic(wait: true) : startMic() }
+        // 读屏时划不了：上下划选这几个动作代替手势
+        .accessibilityAction(named: "撤销上一句") { undo() }
+        .accessibilityAction(named: "换行") { pressKey("newline") }
+        .accessibilityAction(named: "发送（回车）") { pressKey("enter") }
     }
 
     private func badge(_ icon: String) -> some View {
@@ -1632,10 +1636,10 @@ struct LiveField: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextField {
         let f = UITextField()
         f.font = .systemFont(ofSize: 17, weight: .semibold)
-        f.textColor = .white
+        f.textColor = .label                 // 深色白字、浅色黑字
         f.tintColor = UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1)
         f.returnKeyType = .default
-        f.keyboardAppearance = .dark
+        f.keyboardAppearance = .default
         f.delegate = context.coordinator
         f.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
         f.setContentHuggingPriority(.defaultLow, for: .horizontal)
