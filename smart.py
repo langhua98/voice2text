@@ -39,16 +39,17 @@ APPS = {
     "windowsterminal": ("终端", "code"), "cmd": ("命令提示符", "code"), "powershell": ("PowerShell", "code"),
     "pwsh": ("PowerShell", "code"), "conhost": ("命令行", "code"), "wezterm-gui": ("WezTerm", "code"),
     "mintty": ("Git Bash", "code"), "putty": ("PuTTY", "code"), "openconsole": ("终端", "code"),
-    "winword": ("Word", "normal"), "wps": ("WPS", "normal"), "wpp": ("WPS 演示", "normal"),
+    # doc 写文档：正式标点，停顿久了自动另起一段
+    "winword": ("Word", "doc"), "wps": ("WPS", "doc"), "wpp": ("WPS 演示", "normal"),
     "et": ("WPS 表格", "normal"), "excel": ("Excel", "normal"), "powerpnt": ("PowerPoint", "normal"),
-    "outlook": ("Outlook", "normal"), "olk": ("Outlook", "normal"), "onenote": ("OneNote", "normal"),
-    "notepad": ("记事本", "normal"), "typora": ("Typora", "normal"), "obsidian": ("Obsidian", "normal"),
-    "notion": ("Notion", "normal"),
+    "outlook": ("Outlook", "doc"), "olk": ("Outlook", "doc"), "onenote": ("OneNote", "doc"),
+    "notepad": ("记事本", "doc"), "typora": ("Typora", "doc"), "obsidian": ("Obsidian", "doc"),
+    "notion": ("Notion", "doc"),
     "chrome": ("Chrome", "normal"), "msedge": ("Edge", "normal"), "firefox": ("Firefox", "normal"),
     "explorer": ("文件资源管理器", "normal"), "claude": ("Claude", "normal"),
     "语音转文字": ("语音转文字", "normal"),
 }
-STYLE_NAMES = {"chat": "聊天", "code": "代码", "normal": "正常"}
+STYLE_NAMES = {"chat": "聊天", "code": "代码", "doc": "文档", "normal": "正常"}
 
 
 def _proc_name(hwnd):

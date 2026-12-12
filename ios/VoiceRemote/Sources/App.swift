@@ -41,6 +41,7 @@ struct ContentView: View {
     @AppStorage("silence") private var silence = 1.0     // 停顿多少秒算一句话说完
     @AppStorage("clipSeen") private var clipSeen = -1    // 这次剪贴板内容已经处理过（发过 / 关掉 / 自己复制的）
     @AppStorage("autoStyle") private var autoStyle = true // 按电脑上的软件自动调整标点
+    @AppStorage("bigPad") private var bigPad = false      // 大说话板：按键收起来，手势和语音命令代替
     @AppStorage("flipPause") private var flipPause = true // 一直听的时候扣下手机暂停，拿起来接着听
     @AppStorage("headset") private var headset = false    // 捏一下耳机开始/结束说话（实验）
     @State private var flip = FlipWatcher()
@@ -335,7 +336,7 @@ struct ContentView: View {
             Text(targetTitle.isEmpty ? targetApp : targetApp + " · " + targetTitle)
                 .truncationMode(.tail)
             if autoStyle && targetStyle != "normal" {
-                Text(targetStyle == "chat" ? "聊天" : "代码")
+                Text(targetStyle == "chat" ? "聊天" : targetStyle == "doc" ? "文档" : "代码")
                     .font(.system(size: 9.5, weight: .bold))
                     .padding(.horizontal, 5)
                     .padding(.vertical, 1)
@@ -464,7 +465,14 @@ struct ContentView: View {
             }
             if clipAvailable && !typing && link.isConnected { clipChip }
             inputBox
-            if !typing {
+            if !typing && bigPad {
+                // 大说话板：整块都是说话板，盲操作也不会按错
+                talkPad
+                    .frame(height: 340)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 8)
+            } else if !typing {
                 // 撤销 · 截屏 · 退格 · 回车
                 HStack(spacing: 10) {
                     keyButton("撤销", "arrow.uturn.backward") { undo() }
@@ -841,7 +849,12 @@ struct ContentView: View {
                 } header: {
                     Text("智能")
                 } footer: {
-                    Text("微信、QQ 等聊天软件：句尾不加句号，说“换行”是 Shift+回车。写代码和命令行：用英文标点。顶部会显示字会打到哪个软件。\n在手机上改过的词，电脑会记住，下次就认对了。")
+                    Text("微信、QQ 等聊天软件：句尾不加句号，说“换行”是 Shift+回车。写代码和命令行：用英文标点。Word、记事本、邮件：停顿 6 秒以上再说，自动另起一段。顶部会显示字会打到哪个软件。\n在手机上改过的词，电脑会记住，下次就认对了。")
+                }
+                Section {
+                    Toggle("大说话板（收起按键）", isOn: $bigPad)
+                } footer: {
+                    Text("按键都收起来，整块屏幕是说话板，不看屏幕也不会按错。撤销、换行、发送、移光标用手势；回车、全选、截屏等用语音命令。")
                 }
                 Section {
                     Toggle("扣下手机暂停，拿起来接着听", isOn: $flipPause)

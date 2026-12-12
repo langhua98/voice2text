@@ -222,6 +222,7 @@ def _config_path():
 
 DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": [],
             "auto_style": True,      # 按软件自动调整标点
+            "para_gap": 6,           # 写文档时停顿超过这么多秒，下一句另起一段（0 = 不分段）
             "learned": {},           # "错词|对词" -> 改过几次
             "replace": {}}           # 改过两次以上的：以后直接替换
 
@@ -335,6 +336,8 @@ class PhoneBridge:
         self.last_text = None                  # 最后打上去的一句（语音改字用）
         self.last_epoch = -1
         self.last_focus = None
+        self.last_final_at = 0.0               # 上一句打完的时间（写文档时判断要不要分段）
+        self.para = None                       # 这句要不要另起一段（这句第一次出字时定下来）
 
     # ----- 纠错设置（界面调用）-----
     def settings(self):
@@ -369,18 +372,21 @@ class PhoneBridge:
     # ----- 电脑识别的结果 -----
     def _asr_partial(self, conn, text):
         # 像命令的开头（"回车""删掉上一句"）先不打，免得字闪一下又删掉
-        self.region.set_partial("" if smart.maybe_command(text) else self._fmt(text, False))
+        self.region.set_partial("" if smart.maybe_command(text) else self._para() + self._fmt(text, False))
         self._send(conn, "S P " + _escape(text))
         self.on_event("partial", text)
 
     def _asr_final(self, conn, text):
         if self._special(conn, text, lambda: self.region.set_partial("")):
+            self.para = None
             return
         text = self._fmt(text, True)
+        pre = self._para()                     # 另起一段的话前面多一个回车（不给手机、不给纠错）
+        self._sentence_done()
         self.sid += 1
         sid = self.sid
         fix = bool(self.cfg["correct"])
-        typed = self.region.add_final(sid, text, settled=not fix)
+        typed = self.region.add_final(sid, pre + text, settled=not fix)
         self._send(conn, "S F %d %s" % (sid, _escape(text)))
         self.on_event("final", {"id": sid, "text": text})
         if fix and typed:
@@ -389,9 +395,9 @@ class PhoneBridge:
             def done(i, new):
                 if new:
                     new = self._fmt(new, True)
-                    if self.last_text == text:
-                        self.last_text = new
-                if self.region.settle(i, new) and new:
+                    if self.last_text == pre + text:
+                        self.last_text = pre + new
+                if self.region.settle(i, pre + new if new else None) and new:
                     self._send(conn, "S C %d %s" % (i, _escape(new)))
                     self.on_event("corrected", {"id": i, "text": new})
                     self.context = [new if c == text else c for c in self.context]
@@ -399,7 +405,7 @@ class PhoneBridge:
             self.corrector.submit(sid, text, ctx, done)
         self.context = (self.context + [text])[-5:]
         if typed:
-            self._mark_last(text)
+            self._mark_last(pre + text)
 
     # ----- 聪明的部分：按软件调标点、语音命令、语音改字、学词 -----
     def _style(self):
@@ -408,6 +414,20 @@ class PhoneBridge:
     def _fmt(self, text, final):
         """学过的词直接换掉，再按当前软件调整标点"""
         return smart.styled(smart.apply_replacements(text, self.cfg.get("replace")), self._style(), final)
+
+    def _para(self):
+        """写文档（Word、记事本、Outlook…）时，和上一句隔了好几秒就另起一段：返回 "\n" 或 """""
+        if self.para is None:
+            gap = float(self.cfg.get("para_gap") or 0)
+            self.para = bool(
+                gap > 0 and self._style() == "doc" and self.last_text
+                and time.time() - self.last_final_at > gap
+                and self.typer.epoch == self.last_epoch and smart_focus() == self.last_focus)
+        return "\n" if self.para else ""
+
+    def _sentence_done(self):
+        self.para = None
+        self.last_final_at = time.time()
 
     def _mark_last(self, text):
         """记下最后打上去的一句，之后可以说"把 A 改成 B"来改它"""
@@ -467,9 +487,10 @@ class PhoneBridge:
             self.typer.update(new[n:], final=True)
         self._mark_last(new)
         self.context = [new if c == old else c for c in self.context]
-        self._send(conn, "S R %s\t%s\t%s" % (_escape(old), _escape(new), _escape(spoken)))
-        self.on_event("corrected", {"id": None, "text": new})
-        self._learn(old, new, quiet=True)
+        o, n2 = old.lstrip("\n"), new.lstrip("\n")   # 分段加的回车不给手机看
+        self._send(conn, "S R %s\t%s\t%s" % (_escape(o), _escape(n2), _escape(spoken)))
+        self.on_event("corrected", {"id": None, "text": n2})
+        self._learn(o, n2, quiet=True)
         return True
 
     def _learn(self, old, new, quiet=False):
@@ -647,7 +668,8 @@ class PhoneBridge:
                         self.text_skip = True
                     if not self.text_skip:
                         # 像命令的开头先不打
-                        self.typer.update("" if smart.maybe_command(text) else self._fmt(text, False), final=False)
+                        self.typer.update("" if smart.maybe_command(text) else self._para() + self._fmt(text, False),
+                                          final=False)
                     self.on_event("partial", text)
                 elif cmd == "F":
                     text = _unescape(arg)
@@ -659,8 +681,11 @@ class PhoneBridge:
                         self.text_skip = False
                     elif not self._special(conn, text, lambda: self.typer.update("", final=True)):
                         text = self._fmt(text, True)
-                        self.typer.update(text, final=True)
-                        self._mark_last(text)
+                        pre = self._para()
+                        self.typer.update(pre + text, final=True)
+                        self._mark_last(pre + text)
+                        self._sentence_done()
+                    self.para = None
                     self.on_event("final", {"id": None, "text": text})
                 elif cmd == "X":
                     if session:
