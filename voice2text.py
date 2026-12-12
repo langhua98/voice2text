@@ -18,7 +18,7 @@ import webview
 
 import smart
 from history import History
-from phone_bridge import PhoneBridge
+from phone_bridge import PhoneBridge, GUITHREADINFO
 from tray import Tray
 
 SAMPLE_RATE = 16000
@@ -82,6 +82,14 @@ user32.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
 user32.GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.DWORD)]
 user32.GetAsyncKeyState.restype = ctypes.c_short
 EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+
+user32.SetLayeredWindowAttributes.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.DWORD, ctypes.c_ubyte, ctypes.wintypes.DWORD]
+user32.ClientToScreen.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.POINT)]
+user32.GetGUIThreadInfo.argtypes = [ctypes.wintypes.DWORD, ctypes.c_void_p]
+user32.MonitorFromWindow.restype = ctypes.wintypes.HANDLE
+user32.MonitorFromWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.DWORD]
+user32.GetMonitorInfoW.argtypes = [ctypes.wintypes.HANDLE, ctypes.c_void_p]
 
 
 class MONITORINFO(ctypes.Structure):
@@ -417,11 +425,47 @@ def set_clipboard(text):
 
 
 # ---------- 悬浮条 ----------
+# ---------- 输入光标位置（悬浮条跟着它）----------
+class _GUID(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+_IID_IAccessible = _GUID(0x618736E0, 0x3C3D, 0x11CF, (ctypes.c_ubyte * 8)(0x81, 0x0C, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71))
+
+
+class _VARIANT(ctypes.Structure):
+    _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort), ("r3", ctypes.c_ushort),
+                ("data", ctypes.c_ulonglong * 2)]   # 64 位下 VARIANT 是 24 字节；CHILDID_SELF = 0
+
+
+_oleacc = ctypes.WinDLL("oleacc")
+_oleacc.AccessibleObjectFromWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.DWORD, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+_LOC = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_long), ctypes.POINTER(ctypes.c_long),
+                          ctypes.POINTER(ctypes.c_long), ctypes.POINTER(ctypes.c_long), _VARIANT)
+_REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+
+
+def msaa_caret(hwnd):
+    """用读屏软件那套接口（MSAA）问输入光标在哪：浏览器、新版记事本这类软件只有这样才问得到。返回 (左, 上, 下) 屏幕坐标"""
+    p = ctypes.c_void_p()
+    if _oleacc.AccessibleObjectFromWindow(hwnd, 0xFFFFFFF8, ctypes.byref(_IID_IAccessible), ctypes.byref(p)) != 0 or not p.value:
+        return None
+    try:
+        vt = ctypes.cast(ctypes.cast(p, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+        l, t, w, h = ctypes.c_long(), ctypes.c_long(), ctypes.c_long(), ctypes.c_long()
+        v = _VARIANT(); v.vt = 3
+        hr = _LOC(vt[22])(p, ctypes.byref(l), ctypes.byref(t), ctypes.byref(w), ctypes.byref(h), v)
+        if hr != 0 or h.value <= 0 or (l.value == 0 and t.value == 0):
+            return None
+        return l.value, t.value, t.value + h.value
+    finally:
+        _REL(vt[2])(p)
+
+
 class Overlay:
     """说话时屏幕下方的一条：字会打到哪儿 + 正在说的字。
     关键：它绝不能抢键盘焦点，否则字会打进它自己。所以不用 pywebview 的 show()，
     而是拿到窗口句柄后用 ShowWindow(SW_SHOWNOACTIVATE) 和带 SWP_NOACTIVATE 的 SetWindowPos。"""
-    W, H = 560, 64            # 逻辑像素，按屏幕缩放换算
+    W, H = 320, 64            # 量不到大小时用的（逻辑像素，按屏幕缩放换算）
     LINGER = 1.2              # 说完后再停留几秒
 
     def __init__(self, core):
@@ -430,7 +474,8 @@ class Overlay:
         self.hwnd = None
         self.q = queue.Queue()
         self.visible = False
-        self.mode = ""            # 正在显示什么：live 正在说 / final 说完的句子 / cmd 语音命令 / rec 电脑录音
+        self.mode = ""            # 正在显示什么：live 正在说 / final 说完的句子 / cmd 语音命令 / rec 电脑录音 / warn 打不进去
+        self.anchor = None        # 这次显示的位置（跟着光标 / 屏幕下方），显示期间不变
         threading.Thread(target=self._worker, daemon=True).start()
 
     def enabled(self):
@@ -443,10 +488,11 @@ class Overlay:
         if not self.hwnd:
             self.hwnd = find_my_window(OVERLAY_TITLE) or user32.FindWindowW(None, OVERLAY_TITLE)
             if self.hwnd:
-                # 工具窗口（不在任务栏出现）+ 不抢焦点 + 总在最前
+                # 工具窗口（不在任务栏）+ 不抢焦点 + 总在最前 + 鼠标点穿（不挡下面的东西）
                 ex = user32.GetWindowLongW(self.hwnd, -20)
-                ex = (ex | 0x80 | 0x08000000 | 0x8) & ~0x40000
+                ex = (ex | 0x80 | 0x08000000 | 0x8 | 0x20 | 0x80000) & ~0x40000
                 user32.SetWindowLongW(self.hwnd, -20, ex)
+                user32.SetLayeredWindowAttributes(self.hwnd, 0, 246, 2)    # 稍微透一点点
                 try:   # Win11 圆角
                     v = ctypes.c_int(2)
                     ctypes.windll.dwmapi.DwmSetWindowAttribute(self.hwnd, 33, ctypes.byref(v), 4)
@@ -454,57 +500,109 @@ class Overlay:
                     pass
         return self.hwnd
 
-    def _place(self):
-        """放到前台窗口所在屏幕的下方中间，任务栏上面"""
+    @staticmethod
+    def _caret():
+        """输入光标在屏幕上的位置 (左, 上, 下)；拿不到（浏览器、新式软件常这样）返回 None"""
+        fg = user32.GetForegroundWindow()
+        info = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+        tid = user32.GetWindowThreadProcessId(fg, None)
+        if not tid or not user32.GetGUIThreadInfo(tid, ctypes.byref(info)):
+            return None
+        r = info.rcCaret
+        if info.hwndCaret and r.bottom > r.top:          # 老式软件：系统直接知道
+            pt = ctypes.wintypes.POINT(r.left, r.top)
+            user32.ClientToScreen(info.hwndCaret, ctypes.byref(pt))
+            return pt.x, pt.y, pt.y + (r.bottom - r.top)
+        for h in (info.hwndFocus, fg):                   # 新式软件、浏览器：问读屏接口
+            if h:
+                try:
+                    c = msaa_caret(h)
+                except OSError:
+                    c = None
+                if c:
+                    return c
+        return None
+
+    def _place(self, size, anchor):
+        """size：页面量出来的宽高（CSS 像素）。anchor=True 重新找位置（刚出现时）；
+        False 只改大小、左上角不动（说话过程中不跟着跳）"""
         hwnd = self._find()
         if not hwnd:
             return False
-        mon = user32.MonitorFromWindow(user32.GetForegroundWindow(), 2)   # MONITOR_DEFAULTTONEAREST
-        mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
-        if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
-            return False
-        scale = 1.0
-        try:
-            dx, dy = ctypes.c_uint(), ctypes.c_uint()
-            ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy))
-            scale = (dx.value or 96) / 96
-        except Exception:
-            pass
-        w, h = int(self.W * scale), int(self.H * scale)
-        r = mi.rcWork
-        x = r.left + (r.right - r.left - w) // 2
-        y = r.bottom - h - int(18 * scale)
+        if anchor or not self.anchor:
+            fg = user32.GetForegroundWindow()
+            mon = user32.MonitorFromWindow(fg, 2)   # MONITOR_DEFAULTTONEAREST
+            mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+            if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+                return False
+            scale = 1.0
+            try:
+                dx, dy = ctypes.c_uint(), ctypes.c_uint()
+                ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy))
+                scale = (dx.value or 96) / 96
+            except Exception:
+                pass
+            r = mi.rcWork
+            caret = self._caret() if self.core.phone.cfg.get("overlay_pos", "caret") == "caret" else None
+            if caret and r.left <= caret[0] < r.right and r.top <= caret[1] < r.bottom:
+                self.anchor = ("caret", caret, (r.left, r.top, r.right, r.bottom), scale)
+            else:
+                self.anchor = ("bottom", None, (r.left, r.top, r.right, r.bottom), scale)
+        kind, caret, (L, T, R, B), scale = self.anchor
+        w, h = int(max(260, size[0]) * scale), int(max(40, size[1]) * scale)
+        gap = int(10 * scale)
+        if kind == "caret":
+            x = caret[0] - int(20 * scale)            # 和光标左边对齐一点
+            y = caret[2] + gap                        # 放在光标这一行下面，不挡正在打的字
+            if y + h > B:
+                y = caret[1] - gap - h                # 下面放不下就放上面
+        else:
+            x = L + (R - L - w) // 2
+            y = B - h - int(18 * scale)
+        x = max(L + gap, min(x, R - w - gap))
+        y = max(T + gap, min(y, B - h - gap))
         # HWND_TOPMOST=-1；SWP_NOACTIVATE=0x10
         user32.SetWindowPos(hwnd, ctypes.wintypes.HWND(-1), x, y, w, h, 0x10)
         return True
 
     def _js(self, code):
         try:
-            self.window.evaluate_js(code)
+            return self.window.evaluate_js(code)
         except Exception:
-            pass
+            return None
 
     def _show(self, mode, text):
         if not self.enabled():
             return
-        self.mode = mode
         t = self.core.phone.target()
+        if t.get("admin") and mode in ("live", "final"):
+            mode, text = "warn", "管理员窗口，字打不进去 · 在手机设置或电脑「通用」页切到管理员身份"
+        self.mode = mode
         where = t.get("app") or ""
         if t.get("title"):
             where += " · " + t["title"]
-        self._js("ov.set(%s, %s, %s)" % (json.dumps(mode), json.dumps(where, ensure_ascii=False),
-                                         json.dumps(text or "", ensure_ascii=False)))
+        tag = t.get("style_name") if t.get("style") not in (None, "", "normal") else ""
+        size = self._js("ov.set(%s, %s, %s, %s)" % (json.dumps(mode), json.dumps(where, ensure_ascii=False),
+                                                    json.dumps(tag or "", ensure_ascii=False),
+                                                    json.dumps(text or "", ensure_ascii=False)))
+        if not isinstance(size, (list, tuple)) or len(size) != 2:
+            size = (Overlay.W, Overlay.H)
         # 看窗口真实的显示状态，不只看自己记的：窗口可能被别的原因藏起来了
-        if not (self.visible and self._find() and user32.IsWindowVisible(self.hwnd)) and self._place():
+        showing = self.visible and self._find() and user32.IsWindowVisible(self.hwnd)
+        if self._place(size, anchor=not showing) and not showing:
             user32.ShowWindow(self.hwnd, 4)     # SW_SHOWNOACTIVATE：显示但不激活
-            self.visible = True
+        self.visible = True
 
     def hide(self):
         if self._find() and user32.IsWindowVisible(self.hwnd):
+            self._js("ov.fade()")               # 先淡出再藏
+            time.sleep(0.17)
             user32.ShowWindow(self.hwnd, 0)     # SW_HIDE
         self.visible = False
+        self.anchor = None
 
     def _worker(self):
+        ctypes.windll.ole32.CoInitialize(None)   # 问光标位置要用 COM
         recording = False
         hide_at = None
         back_to_rec = None                       # 电脑录音时：显示完一句后回到"正在听"
@@ -873,7 +971,7 @@ class Api:
         c, p = self._core, self._core.phone
         cfg = {k: p.cfg.get(k) for k in ("correct", "model", "words", "auto_style", "para_gap", "learned",
                                           "replace", "commands_off", "phrases", "app_styles",
-                                          "close_to_tray", "overlay", "on_top", "hotkey")}
+                                          "close_to_tray", "overlay", "on_top", "hotkey", "overlay_pos")}
         apps, seen = [], set()
         for exe, (name, style) in smart.APPS.items():
             if exe != "语音转文字":

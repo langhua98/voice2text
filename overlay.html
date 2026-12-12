@@ -4,52 +4,100 @@
 <meta charset="utf-8">
 <title>语音转文字 · 悬浮条</title>
 <style>
-/* 说话时屏幕下方的悬浮条：上面一行"字会打到哪儿"，下面一行正在说的字 */
+/* 说话时的悬浮条：上面一小行"字会打到哪儿"，下面正在说的字（最多两行，总显示最新的部分）。
+   窗口大小由 Python 按 ov.set() 量出来的宽高调整，所以这里内容决定大小 */
 * { box-sizing: border-box; margin: 0; }
-html, body { height: 100%; overflow: hidden; }
+html, body { overflow: hidden; background: #1c1c21; }
 body {
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-  background: #1c1c21; color: #f2f2f5; user-select: none; cursor: default;
-  display: flex; align-items: center; gap: 12px; padding: 0 18px;
-  -webkit-font-smoothing: antialiased;
+  color: #f2f2f5; user-select: none; cursor: default; -webkit-font-smoothing: antialiased;
 }
-.dot {
-  flex: none; width: 10px; height: 10px; border-radius: 50%; background: #0a84ff;
-  box-shadow: 0 0 0 4px rgba(10, 132, 255, .18);
+#box {
+  position: absolute; left: 0; top: 0;
+  display: flex; align-items: flex-start; gap: 11px; padding: 10px 16px 11px 14px;
+  width: max-content; min-width: 260px; max-width: 680px;   /* 按字的多少量宽度，不受窗口当前大小限制 */
+  opacity: 0; transform: translateY(6px) scale(.98);
+  transition: opacity .16s ease, transform .16s ease;
 }
-body[data-mode="live"] .dot { background: #0a84ff; box-shadow: 0 0 0 4px rgba(10, 132, 255, .2); animation: pulse 1s infinite; }
-body[data-mode="rec"] .dot { background: #ff453a; box-shadow: 0 0 0 4px rgba(255, 69, 58, .22); animation: pulse 1s infinite; }
-body[data-mode="final"] .dot { background: #30d158; box-shadow: 0 0 0 4px rgba(48, 209, 88, .2); }
-body[data-mode="cmd"] .dot { background: #ffd60a; box-shadow: 0 0 0 4px rgba(255, 214, 10, .2); }
-@keyframes pulse { 50% { opacity: .45; } }
-.col { flex: 1; min-width: 0; }
-.where { font-size: 11.5px; color: #8e8e98; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.on #box { opacity: 1; transform: none; }
+
+/* 左边的状态：说话中三根跳动的竖条，说完绿勾，命令黄闪电，打不进去橙锁 */
+.ico { flex: none; width: 22px; height: 22px; margin-top: 9px; display: flex; align-items: center; justify-content: center; gap: 2.5px; }
+.ico i { display: block; width: 3.5px; border-radius: 2px; background: var(--c); height: 8px; }
+body[data-mode="live"], body[data-mode="rec"] { --c: #0a84ff; }
+body[data-mode="rec"] { --c: #ff453a; }
+body[data-mode="live"] .ico i, body[data-mode="rec"] .ico i { animation: bar .9s ease-in-out infinite; }
+.ico i:nth-child(2) { animation-delay: -.3s !important; }
+.ico i:nth-child(3) { animation-delay: -.6s !important; }
+@keyframes bar { 0%, 100% { height: 6px; } 50% { height: 18px; } }
+.ico svg { display: none; width: 20px; height: 20px; }
+body[data-mode="final"] .ico i, body[data-mode="cmd"] .ico i, body[data-mode="warn"] .ico i { display: none; }
+body[data-mode="final"] .ok, body[data-mode="cmd"] .cmd, body[data-mode="warn"] .lock { display: block; }
+
+.col { min-width: 0; }
+.where { font-size: 11.5px; color: #8e8e98; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 620px; }
 .where b { color: #c7c7d0; font-weight: 600; }
-.text {
-  font-size: 16px; line-height: 1.45; margin-top: 2px; white-space: nowrap; overflow: hidden;
-  text-overflow: ellipsis;
-}
+.where .tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 6px; font-size: 10.5px;
+  background: rgba(255, 255, 255, .1); color: #c7c7d0; }
+.text { font-size: 16px; line-height: 1.45; margin-top: 2px; max-width: 620px; word-break: break-all; white-space: pre-wrap; }
+body[data-mode="live"] .text, body[data-mode="rec"] .text { color: #e6e6ec; }
+body[data-mode="final"] .text { color: #fff; }
 body[data-mode="cmd"] .text { color: #ffd60a; font-weight: 600; }
-body[data-mode="final"] .text { color: #ffffff; }
+body[data-mode="warn"] .text { color: #ff9f0a; font-size: 14px; }
+.text .cur { display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: -2px;
+  background: var(--c, #0a84ff); animation: blink 1s steps(1) infinite; }
+body[data-mode="final"] .cur, body[data-mode="cmd"] .cur, body[data-mode="warn"] .cur { display: none; }
+@keyframes blink { 50% { opacity: 0; } }
 </style>
 </head>
 <body data-mode="live">
-<span class="dot"></span>
-<div class="col">
-  <div class="where" id="where">→ <b>…</b></div>
-  <div class="text" id="text"></div>
+<div id="box">
+  <div class="ico">
+    <i></i><i></i><i></i>
+    <svg class="ok" viewBox="0 0 20 20"><circle cx="10" cy="10" r="9" fill="#30d158"/><path d="M5.8 10.4l2.8 2.8 5.6-6" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <svg class="cmd" viewBox="0 0 20 20"><path d="M11.5 1.5L4 11.5h5l-1.5 7 7.5-10h-5z" fill="#ffd60a"/></svg>
+    <svg class="lock" viewBox="0 0 20 20"><rect x="4" y="9" width="12" height="9" rx="2" fill="#ff9f0a"/><path d="M6.5 9V6.5a3.5 3.5 0 017 0V9" stroke="#ff9f0a" stroke-width="2" fill="none"/></svg>
+  </div>
+  <div class="col">
+    <div class="where" id="where"></div>
+    <div class="text" id="text"></div>
+  </div>
 </div>
 <script>
-const MAX = 34;   // 太长只显示最后这么多字，正在说的总在眼前
+const box = document.getElementById('box');
+const W = document.getElementById('where');
+const T = document.getElementById('text');
+const TWO_LINES = 16 * 1.45 * 2 + 2;
+
+/* 放得下就全显示；超过两行只留最后能放下的部分（前面加…），正在说的字总在眼前 */
+function fit(text) {
+  T.textContent = text;
+  if (T.offsetHeight <= TWO_LINES) return;
+  let lo = 0, hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    T.textContent = '…' + text.slice(mid);
+    if (T.offsetHeight <= TWO_LINES) hi = mid; else lo = mid + 1;
+  }
+  T.textContent = '…' + text.slice(lo);
+}
+
 window.ov = {
-  set(mode, where, text) {
+  /* mode: live 正在说 / rec 电脑录音 / final 说完 / cmd 语音命令 / warn 打不进去
+     返回内容需要的大小（CSS 像素），Python 按它调整窗口 */
+  set(mode, where, tag, text) {
     document.body.dataset.mode = mode;
-    const w = document.getElementById('where');
-    w.textContent = '→ ';
-    const b = document.createElement('b'); b.textContent = where || '当前窗口'; w.append(b);
-    text = text || '';
-    document.getElementById('text').textContent = text.length > MAX ? '…' + text.slice(-MAX) : text;
+    W.textContent = '→ ';
+    const b = document.createElement('b'); b.textContent = where || '当前窗口'; W.append(b);
+    if (tag) { const s = document.createElement('span'); s.className = 'tag'; s.textContent = tag; W.append(s); }
+    fit(text || '');
+    if (mode === 'live' || mode === 'rec') { const c = document.createElement('span'); c.className = 'cur'; T.append(c); }
+    document.body.classList.add('on');
+    const r = box.getBoundingClientRect();
+    return [Math.ceil(r.width), Math.ceil(r.height)];
   },
+  /* 消失前先淡出 */
+  fade() { document.body.classList.remove('on'); },
 };
 </script>
 </body>

@@ -458,7 +458,8 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
           <label class="sw"><input type="checkbox" id="closeTray"><i></i></label>
         </div>
         <div class="set">
-          <div class="t"><b>说话时显示悬浮条</b><span>屏幕下方显示字会打到哪儿和正在说的话，不会抢走输入框的光标</span></div>
+          <div class="t"><b>说话时显示悬浮条</b><span>显示字会打到哪儿和正在说的话；不抢输入框的光标，鼠标也能点穿它</span></div>
+          <select id="ovPos" class="sel" title="悬浮条放在哪儿"><option value="caret">跟着输入光标</option><option value="bottom">屏幕下方</option></select>
           <button class="btn sm" id="ovTest">试一下</button>
           <label class="sw"><input type="checkbox" id="overlay"><i></i></label>
         </div>
@@ -887,6 +888,8 @@ $('admin').onchange = async () => {
 };
 $('closeTray').onchange = () => setCfg({ close_to_tray: $('closeTray').checked });
 $('overlay').onchange = () => setCfg({ overlay: $('overlay').checked });
+$('ovPos').onchange = () => setCfg({ overlay_pos: $('ovPos').value },
+  $('ovPos').value === 'caret' ? '悬浮条跟着输入光标（有些软件拿不到光标，就放屏幕下方）' : '悬浮条放在屏幕下方');
 $('ovTest').onclick = () => { if (!$('overlay').checked) return toast('先打开悬浮条'); api() && api().preview_overlay(); };
 $('onTop').onchange = () => setCfg({ on_top: $('onTop').checked }, $('onTop').checked ? '窗口已置顶' : '已取消置顶');
 function drawHotkey() {
@@ -1011,7 +1014,7 @@ function applyBoot(b) {
   $('admin').checked = b.admin;
   if (b.is_admin) $('adminDesc').textContent = '现在就是管理员身份：管理员窗口里也能打字、粘贴、截屏';
   $('autostart').checked = b.autostart; $('closeTray').checked = b.cfg.close_to_tray;
-  $('overlay').checked = b.cfg.overlay; $('onTop').checked = b.cfg.on_top;
+  $('overlay').checked = b.cfg.overlay; $('ovPos').value = b.cfg.overlay_pos || 'caret'; $('onTop').checked = b.cfg.on_top;
   $('fixModel').innerHTML = '<option>' + esc(b.cfg.model) + '</option>';
   drawHotkey(); drawWords(); drawReps(); drawCmds(); drawPhrases(); drawApps();
   if (!S.linked) go('conn');      // 手机还没连：先把二维码亮出来

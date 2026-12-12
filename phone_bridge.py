@@ -252,7 +252,7 @@ DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": [],
 
 # 界面能改的设置
 EDITABLE = ("correct", "model", "words", "auto_style", "para_gap", "learned", "replace",
-            "commands_off", "phrases", "app_styles", "close_to_tray", "overlay", "on_top", "hotkey", "admin")
+            "commands_off", "phrases", "app_styles", "close_to_tray", "overlay", "on_top", "hotkey", "admin", "overlay_pos")
 
 
 def load_config():
