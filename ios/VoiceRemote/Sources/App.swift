@@ -88,6 +88,9 @@ struct ContentView: View {
 
     // 手机剪贴板有新内容
     @State private var clipAvailable = false
+    @State private var clipText = ""                    // 剪贴板里的字（预览用）
+    @State private var clipReadCount = -1               // 这次的剪贴板已经读过了，别反复读（每读一次 iOS 可能问一次）
+    @AppStorage("clipPreview") private var clipPreview = true
 
     // 截屏：点一次开始框选截图，再点一次退出截图（Esc）
     @State private var snipping = false
@@ -513,13 +516,14 @@ struct ContentView: View {
                     .frame(width: 28, height: 28)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.1)))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("剪贴板")
+                    Text(clipText.isEmpty ? "剪贴板" : "剪贴板 · 点一下打到电脑上")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Palette.sec)
-                    Text("点一下打到电脑上")
+                    Text(clipText.isEmpty ? "点一下打到电脑上" : clipText)
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.white)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
             }
@@ -536,7 +540,8 @@ struct ContentView: View {
         }
         .padding(.leading, 12)
         .padding(.trailing, 6)
-        .frame(height: 44)
+        .frame(minHeight: 44)
+        .padding(.vertical, clipText.isEmpty ? 0 : 4)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.06)))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -669,7 +674,7 @@ struct ContentView: View {
                     case .ready:
                         badge("mic.fill")
                     case .listening:
-                        WaveBars(level: usePC ? recorder.level : 0.5, active: micRunning)
+                        WaveBars(meter: usePC ? recorder.meter : nil, active: micRunning)
                     case .sent:
                         badge("checkmark")
                     }
@@ -878,6 +883,11 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                     }
                 }
+                Section {
+                    Toggle("剪贴板显示内容", isOn: $clipPreview)
+                } footer: {
+                    Text("手机上新复制了文字，下面会显示前两行，点一下打到电脑上。iOS 会问「允许粘贴」：到 设置 → 语音输入 → 从其他 App 粘贴，选「允许」就不再问。")
+                }
                 Section("记录") {
                     Button {
                         showSettings = false   // 关掉设置页才看得到「已复制」提示
@@ -979,8 +989,32 @@ struct ContentView: View {
     // MARK: 剪贴板
     private func checkClipboard() {
         let pb = UIPasteboard.general
-        // 只看有没有字，不读内容，不会弹「允许粘贴」。没有复制新的文字就不显示
-        clipAvailable = pb.hasStrings && pb.changeCount != clipSeen
+        // 先只看有没有字（不会弹「允许粘贴」）。没有复制新的文字就不显示
+        guard pb.hasStrings, pb.changeCount != clipSeen else {
+            clipAvailable = false
+            return
+        }
+        guard clipPreview, link.isConnected, phase == .active else {
+            if !clipPreview { clipText = "" }
+            clipAvailable = true
+            return
+        }
+        // 每份新内容只读一次：iOS 会问一次「允许粘贴」，到 设置 → 语音输入 → 从其他 App 粘贴 选「允许」就不再问
+        if clipReadCount != pb.changeCount {
+            clipReadCount = pb.changeCount
+            if let raw = pb.string {
+                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if t.isEmpty {   // 只有空格换行：不算内容
+                    clipSeen = pb.changeCount
+                    clipAvailable = false
+                    return
+                }
+                clipText = t
+            } else {
+                clipText = ""    // 不让读（点了「不允许」）：不显示内容，点了再读
+            }
+        }
+        clipAvailable = true
     }
 
     private func dismissClip() {
@@ -989,7 +1023,9 @@ struct ContentView: View {
     }
 
     private func pasteClipboard() {
-        let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let s = clipText.isEmpty
+            ? (UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            : clipText
         dismissClip()
         guard !s.isEmpty else {
             showToast("剪贴板是空的")
@@ -1258,27 +1294,53 @@ struct PressScale: ButtonStyle {
     }
 }
 
-/// 说话时的声波：跟着音量跳
+/// 说话时的声波：跟着音量跳。
+/// 省电：不再每秒刷新 30 次，只在音量变化时（一秒 10 次）动；没在听就完全静止
 struct WaveBars: View {
-    var level: Double
+    var meter: LevelMeter?          // 电脑识别时有音量；手机识别时没有，用慢速的起伏代替
     var active: Bool
+
+    var body: some View {
+        if let meter {
+            MeterBars(meter: meter, active: active)
+        } else {
+            TimelineView(.periodic(from: .now, by: 0.25)) { tl in
+                let t = tl.date.timeIntervalSinceReferenceDate
+                Bars(level: active ? 0.45 + 0.2 * sin(t * 3) : 0, seed: Int(t * 4))
+            }
+        }
+    }
+}
+
+private struct MeterBars: View {
+    @ObservedObject var meter: LevelMeter
+    var active: Bool
+    @State private var tick = 0
+
+    var body: some View {
+        Bars(level: active ? meter.level : 0, seed: tick)
+            .onChange(of: meter.level) { _ in tick &+= 1 }
+    }
+}
+
+private struct Bars: View {
+    var level: Double
+    var seed: Int
     private let base: [Double] = [16, 30, 46, 26, 40, 58, 34, 48, 22, 44, 28, 14]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !active)) { tl in
-            let t = tl.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 5) {
-                ForEach(base.indices, id: \.self) { i in
-                    let wobble = 0.75 + 0.25 * sin(t * 7 + Double(i) * 1.3)
-                    let k = active ? (0.35 + min(1, level) * 0.75) * wobble : 0.35
-                    Capsule()
-                        .fill(Color.white.opacity(0.95))
-                        .frame(width: 5, height: max(6, base[i] * k))
-                }
+        HStack(spacing: 5) {
+            ForEach(base.indices, id: \.self) { i in
+                // 每根条子按 seed 稍微错开高度，看起来在跳
+                let wobble = 0.78 + 0.22 * sin(Double(seed) * 1.7 + Double(i) * 1.3)
+                let k = level > 0 ? (0.35 + min(1, level) * 0.75) * wobble : 0.35
+                Capsule()
+                    .fill(Color.white.opacity(0.95))
+                    .frame(width: 5, height: max(6, base[i] * k))
             }
-            .frame(height: 62)
-            .animation(.easeOut(duration: 0.1), value: level)
         }
+        .frame(height: 62)
+        .animation(.easeOut(duration: 0.12), value: seed)
     }
 }
 

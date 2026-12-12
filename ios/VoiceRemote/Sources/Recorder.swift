@@ -5,7 +5,10 @@ import UIKit
 final class Recorder: ObservableObject {
     @Published var running = false
     @Published var error: String?
-    @Published var level: Double = 0        // 音量 0~1，给话筒按钮的光圈用
+    /// 音量单独放一个对象：一秒变 10 次，只让声波条跟着刷新，整个页面不跟着重画（省电、不卡）
+    let meter = LevelMeter()
+    /// 一直在说话吗（给灵动岛显示用）
+    var onSpeaking: (Bool) -> Void = { _ in }
 
     /// 开始收音前调用（发 AUDIO START），主线程
     var onStart: () -> Void = {}
@@ -23,6 +26,12 @@ final class Recorder: ObservableObject {
     private let queue = DispatchQueue(label: "recorder.chunks")   // 攒数据、切段都在这里，不占主线程
     private var pending = Data()
     private var sending = false        // 只在 queue 里读写：false 时收到的声音直接丢掉
+    // 不说话的时候不往电脑发声音（省电、省流量）。只在 queue 里读写
+    private var quietChunks = 0        // 连着多少段（每段 0.1 秒）没声音了
+    private var preroll: [Data] = []   // 安静时攒着的最近 0.5 秒：一开口先补发，开头的字不会丢
+    private var gated = false          // 现在是不是安静、没在发
+    private static let quietLevel = 0.06      // 低于这个音量算没说话
+    private static let hangover = 15          // 停下 1.5 秒后才不发（电脑要靠这段静音判断一句话说完）
     /// 耳机模式：麦克风一直开着待命（App 在后台也能开始说话），不说话时不发声音
     private(set) var standingBy = false
 
@@ -58,7 +67,7 @@ final class Recorder: ObservableObject {
         guard !running else { return }
         if engine.isRunning {
             // 待命中：直接开始发
-            queue.sync { pending = Data(); sending = true }
+            queue.sync { pending = Data(); sending = true; resetGate() }
             onStart()
             error = nil
             running = true
@@ -101,7 +110,7 @@ final class Recorder: ObservableObject {
                 error = "麦克风现在用不了，可能被别的 App 占着"
                 return false
             }
-            queue.sync { pending = Data(); sending = sendNow }
+            queue.sync { pending = Data(); sending = sendNow; resetGate() }
             if sendNow { onStart() }
             input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buf, _ in
@@ -127,7 +136,7 @@ final class Recorder: ObservableObject {
     func stop() {
         guard running else { return }
         running = false
-        level = 0
+        meter.level = 0
         if !standingBy { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
         UIApplication.shared.isIdleTimerDisabled = false
         // 剩下不够 100 毫秒的也发出去，然后再告诉电脑停了（同一个队列，顺序不会乱）
@@ -180,11 +189,51 @@ final class Recorder: ObservableObject {
                 self.pending.removeFirst(Recorder.chunkBytes)
                 let d = Data(chunk)
                 let lv = Recorder.rms(d)
+                let out = self.gate(d, lv)
                 DispatchQueue.main.async {
-                    self.level = lv
-                    self.onChunk(d)
+                    self.meter.level = lv
+                    for c in out { self.onChunk(c) }
                 }
             }
         }
     }
+
+    private func resetGate() {
+        quietChunks = 0
+        preroll = []
+        gated = false
+    }
+
+    /// 决定这段声音发不发：说话时照发；停下 1.5 秒后不发了，只留最近 0.5 秒；再开口时连同这 0.5 秒一起发
+    private func gate(_ d: Data, _ lv: Double) -> [Data] {
+        if lv >= Recorder.quietLevel {
+            quietChunks = 0
+            if gated {
+                gated = false
+                let out = preroll + [d]
+                preroll = []
+                DispatchQueue.main.async { self.onSpeaking(true) }
+                return out
+            }
+            return [d]
+        }
+        quietChunks += 1
+        if gated {
+            preroll.append(d)
+            if preroll.count > 5 { preroll.removeFirst() }
+            return []
+        }
+        if quietChunks > Recorder.hangover {
+            gated = true
+            DispatchQueue.main.async { self.onSpeaking(false) }
+            preroll = [d]
+            return []
+        }
+        return [d]
+    }
+}
+
+/// 音量（0~1）。只有声波条和灵动岛看它
+final class LevelMeter: ObservableObject {
+    @Published var level: Double = 0
 }
