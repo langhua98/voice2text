@@ -179,6 +179,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: ListenRequest.note)) { _ in
             if phase == .active || headsetCtl.active, ListenRequest.take() { requestListen() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: ListenRequest.stopNote)) { _ in
+            if micRunning { stopMic(wait: true) }     // 灵动岛 / 锁屏上点了「结束」
+        }
         .onReceive(recorder.meter.$level) { v in island.update(level: v) }
         .onChange(of: currentText) { t in island.update(text: t) }
         .onChange(of: targetApp + targetTitle) { _ in island.update(target: targetLabel) }
@@ -191,8 +194,8 @@ struct ContentView: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { requestListen() }
                 }
             }
-            // 进后台苹果不让继续录音；开了耳机模式的话麦克风一直开着，可以在后台接着用
-            if p == .background && !headsetCtl.active { stopMic(); endFlipPause() }
+            // 切到别的 App：正在听就接着听（后台音频权限），灵动岛上看得到、点「结束」停；没在听就不用管
+            if p == .background && !headsetCtl.active && !micRunning { endFlipPause() }
         }
         .onChange(of: micRunning) { on in
             updateFlip()

@@ -103,6 +103,7 @@ struct ListenLiveActivity: Widget {
                         .lineLimit(2)
                         .foregroundStyle(ctx.state.text.isEmpty ? .secondary : .primary)
                 }
+                if ctx.state.listening { stopButton }
             }
             .padding(14)
             .activityBackgroundTint(Color.black.opacity(0.75))
@@ -121,9 +122,13 @@ struct ListenLiveActivity: Widget {
                         .font(.caption).lineLimit(1)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    Text(ctx.state.text.isEmpty ? "说话吧，字会打到电脑上" : ctx.state.text)
-                        .font(.subheadline).lineLimit(2)
-                        .foregroundStyle(ctx.state.text.isEmpty ? .secondary : .primary)
+                    HStack(spacing: 10) {
+                        Text(ctx.state.text.isEmpty ? "说话吧，字会打到电脑上" : ctx.state.text)
+                            .font(.subheadline).lineLimit(2)
+                            .foregroundStyle(ctx.state.text.isEmpty ? .secondary : .primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if ctx.state.listening { stopButton }
+                    }
                 }
             } compactLeading: {
                 Image(systemName: "mic.fill").foregroundStyle(Self.red)
@@ -135,6 +140,18 @@ struct ListenLiveActivity: Widget {
             .widgetURL(URL(string: "v2t://open"))
             .keylineTint(Self.red)
         }
+    }
+
+    /// 「结束」：不用回到 App 就能停
+    private var stopButton: some View {
+        Button(intent: StopListeningIntent()) {
+            Label("结束", systemImage: "stop.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .padding(.horizontal, 4)
+        }
+        .tint(Self.red)
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.capsule)
     }
 
     private func micBadge(_ on: Bool) -> some View {

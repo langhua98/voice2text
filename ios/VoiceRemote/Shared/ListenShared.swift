@@ -16,9 +16,22 @@ struct StartListeningIntent: AppIntent {
     }
 }
 
+/// 灵动岛 / 锁屏上的"结束"按钮：App 在后台也能停（在 App 里跑，不用打开 App）
+@available(iOS 17.0, *)
+struct StopListeningIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "结束说话"
+    static var isDiscoverable: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        await MainActor.run { NotificationCenter.default.post(name: ListenRequest.stopNote, object: nil) }
+        return .result()
+    }
+}
+
 /// 把"开始说话"的请求交给 App：App 可能刚被打开、还没准备好，所以先记下时间，准备好了再取
 enum ListenRequest {
     static let note = Notification.Name("v2t.startListening")
+    static let stopNote = Notification.Name("v2t.stopListening")
     private static let key = "listenRequestAt"
 
     static func post() {
