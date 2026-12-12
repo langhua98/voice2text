@@ -135,6 +135,10 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in checkClipboard() }
+        // 剪贴板可能被清空或过期（有的 App 复制的内容会自动失效）：提示显示着的时候隔 2 秒再看一眼，没字了就收起
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+            if clipAvailable { checkClipboard() }
+        }
         .onChange(of: onDevice) { v in speech.preferOnDevice = v }
         .onChange(of: silence) { v in speech.silence = v }
         .onChange(of: engine) { _ in stopMic(); pcCurrent = ""; serverError = nil }
@@ -166,7 +170,9 @@ struct ContentView: View {
             if pcName.isEmpty { pcName = link.savedName }
         }
         link.autoConnect()
-        checkClipboard()
+        // 刚打开时剪贴板里原有的旧内容不算：只提示打开 App 之后新复制的
+        clipSeen = UIPasteboard.general.changeCount
+        clipAvailable = false
     }
 
     // MARK: 连接页（扫码）
@@ -818,7 +824,8 @@ struct ContentView: View {
     // MARK: 剪贴板
     private func checkClipboard() {
         let pb = UIPasteboard.general
-        clipAvailable = pb.hasStrings && pb.changeCount != clipSeen   // 只看有没有字，不读内容，不会弹「允许粘贴」
+        // 只看有没有字，不读内容，不会弹「允许粘贴」。没有复制新的文字就不显示
+        clipAvailable = pb.hasStrings && pb.changeCount != clipSeen
     }
 
     private func dismissClip() {
@@ -829,7 +836,10 @@ struct ContentView: View {
     private func pasteClipboard() {
         let s = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         dismissClip()
-        guard !s.isEmpty else { return }
+        guard !s.isEmpty else {
+            showToast("剪贴板是空的")
+            return
+        }
         stopMic()
         sendText(s)
     }
