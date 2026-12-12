@@ -685,58 +685,26 @@ struct ContentView: View {
     /// 手机剪贴板有新内容：点一下直接打到电脑上
     private var clipChip: some View {
         HStack(spacing: 10) {
-            if clipText.isEmpty {
-                // 读不到内容（iOS 没允许读剪贴板）：用苹果自带的粘贴按钮，点它不会弹「允许粘贴」
+            HStack(spacing: 10) {
                 Image(systemName: "doc.on.clipboard")
                     .font(.system(size: S(14), weight: .semibold))
                     .foregroundStyle(Palette.fg)
                     .frame(width: 28, height: 28)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fg.opacity(0.1)))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("剪贴板有新复制的字")
-                        .font(.system(size: S(13), weight: .semibold))
-                        .foregroundStyle(Palette.fg)
-                    Text("想直接看到内容：设置 → 语音输入 → 从其他 App 粘贴 → 允许")
-                        .font(.system(size: S(10)))
+                    Text("剪贴板 · 点一下打到电脑上")
+                        .font(.system(size: S(10), weight: .semibold))
                         .foregroundStyle(Palette.sec)
+                    Text(clipText)
+                        .font(.system(size: S(14), weight: .medium))
+                        .foregroundStyle(Palette.fg)
                         .lineLimit(2)
+                        .truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
-                PasteButton(payloadType: String.self) { items in
-                    let t = items.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                    DispatchQueue.main.async {
-                        dismissClip()
-                        guard !t.isEmpty else { showToast("剪贴板是空的"); return }
-                        stopMic()
-                        sendText(t)
-                    }
-                }
-                .labelStyle(.titleAndIcon)
-                .buttonBorderShape(.capsule)
-                .tint(Palette.blue)
-                .fixedSize()
-            } else {
-                HStack(spacing: 10) {
-                    Image(systemName: "doc.on.clipboard")
-                        .font(.system(size: S(14), weight: .semibold))
-                        .foregroundStyle(Palette.fg)
-                        .frame(width: 28, height: 28)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fg.opacity(0.1)))
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("剪贴板 · 点一下打到电脑上")
-                            .font(.system(size: S(10), weight: .semibold))
-                            .foregroundStyle(Palette.sec)
-                        Text(clipText)
-                            .font(.system(size: S(14), weight: .medium))
-                            .foregroundStyle(Palette.fg)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { pasteClipboard() }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { pasteClipboard() }
 
             Button { dismissClip() } label: {
                 Image(systemName: "xmark")
@@ -1158,7 +1126,7 @@ struct ContentView: View {
                     }
                 }
                 Section {
-                    Toggle("剪贴板显示内容", isOn: $clipPreview)
+                    Toggle("新复制的字提示一下", isOn: $clipPreview)
                 } footer: {
                     Text("手机上新复制了文字，下面会显示前两行，点一下打到电脑上。iOS 会问「允许粘贴」：到 设置 → 语音输入 → 从其他 App 粘贴，选「允许」就不再问。")
                 }
@@ -1303,34 +1271,28 @@ struct ContentView: View {
     }
 
     // MARK: 剪贴板
+    /// 只有真读到了「打开 App 之后新复制的、不是空的字」才显示剪贴板那一栏；
+    /// 没连电脑、App 不在前台、读不到（iOS 没允许）、只有空格换行，都不显示
     private func checkClipboard() {
         let pb = UIPasteboard.general
-        // 先只看有没有字（不会弹「允许粘贴」）。没有复制新的文字就不显示
-        guard pb.hasStrings, pb.changeCount != clipSeen else {
+        guard clipPreview, pb.hasStrings, pb.changeCount != clipSeen else {   // 先只看有没有新字（不会弹「允许粘贴」）
             clipAvailable = false
             return
         }
-        guard clipPreview, link.isConnected, phase == .active else {
-            if !clipPreview { clipText = "" }
-            clipAvailable = true
+        guard link.isConnected, phase == .active else {
+            clipAvailable = false          // 先不读；连上电脑、回到前台再看
             return
         }
-        // 每份新内容只读一次：iOS 会问一次「允许粘贴」，到 设置 → 语音输入 → 从其他 App 粘贴 选「允许」就不再问
+        // 每份新内容只读一次（读一次 iOS 可能问一次「允许粘贴」）
         if clipReadCount != pb.changeCount {
             clipReadCount = pb.changeCount
-            if let raw = pb.string {
-                let t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                if t.isEmpty {   // 只有空格换行：不算内容
-                    clipSeen = pb.changeCount
-                    clipAvailable = false
-                    return
-                }
-                clipText = t
-            } else {
-                clipText = ""    // 不让读（点了「不允许」）：不显示内容，点了再读
+            let t = (pb.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            clipText = t
+            if t.isEmpty {                 // 空的、读不到：这份就算看过了，不再提示
+                clipSeen = pb.changeCount
             }
         }
-        clipAvailable = true
+        clipAvailable = !clipText.isEmpty
     }
 
     private func dismissClip() {
