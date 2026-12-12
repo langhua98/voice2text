@@ -4,10 +4,12 @@
 import os
 import subprocess
 
+# 「大字说话」是另一个 App，它的提交不算进这个版本号
+
 
 def _git_count():
     try:
-        r = subprocess.run(["git", "rev-list", "--count", "HEAD"], cwd=os.path.dirname(os.path.abspath(__file__)),
+        r = subprocess.run(["git", "rev-list", "--count", "HEAD", "--", ".", ":(exclude)ios/BigTalk"], cwd=os.path.dirname(os.path.abspath(__file__)),
                            capture_output=True, text=True, timeout=5, creationflags=0x08000000)
         return int(r.stdout.strip())
     except Exception:

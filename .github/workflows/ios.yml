@@ -7,7 +7,8 @@ name: iOS 编译
 on:
   push:
     branches: [main]   # 只有 main 出 Release，别的分支不重复编译
-    # 每次提交都编译：手机 App 的版本号 = 代码提交次数，要和电脑端对得上
+    # 每次提交都编译：手机 App 的版本号 = 代码提交次数，要和电脑端对得上（大字说话是另一个 App，不算）
+    paths-ignore: ["ios/BigTalk/**", ".github/workflows/bigtalk.yml"]
   workflow_dispatch:
 
 permissions:
@@ -27,7 +28,7 @@ jobs:
           fetch-depth: 0   # 要完整历史才数得出提交次数
 
       - name: 版本号（代码提交次数，和电脑端一样算）
-        run: echo "APP_VER=$(git rev-list --count HEAD)" >> $GITHUB_ENV
+        run: echo "APP_VER=$(git rev-list --count HEAD -- . ':(exclude)ios/BigTalk')" >> $GITHUB_ENV
 
       - name: 生成 Xcode 工程
         working-directory: ${{ env.PROJ_DIR }}
