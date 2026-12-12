@@ -1192,6 +1192,11 @@ struct ContentView: View {
                     .disabled(!link.isConnected || pcAdmin.isEmpty || adminSwitching)
                 } header: {
                     Text("电脑权限")
+                } footer: {
+                    Text(pcAdmin == "setup"
+                         ? "管理员窗口（比如「管理员: PowerShell」）里要打字、粘贴、截屏，电脑得用管理员身份。第一次打开时电脑上会弹 Windows 确认框，要在电脑上点「是」；以后手机上直接切，不会再弹。"
+                         : pcAdmin.isEmpty ? "电脑端版本太旧，更新后才能在手机上切。"
+                         : "管理员窗口（比如「管理员: PowerShell」）里要打字、粘贴、截屏，电脑得用管理员身份。切换时电脑端会重开，几秒后自动连回来。")
                 }
                 Section {
                     LabeledContent("手机 App 版本", value: "\(Link.appVersion)")
@@ -1210,11 +1215,6 @@ struct ContentView: View {
                         : Link.appVersion < v ? "手机 App 比电脑端旧，新功能可能用不了。在电脑上下载最新安装包，签名后装到手机上。"
                         : "电脑端比手机 App 旧，新功能可能用不了。在电脑上重新打包电脑端。"
                     } ?? "连上电脑后会比一比两边的版本。")
-                } footer: {
-                    Text(pcAdmin == "setup"
-                         ? "管理员窗口（比如「管理员: PowerShell」）里要打字、粘贴、截屏，电脑得用管理员身份。第一次打开时电脑上会弹 Windows 确认框，要在电脑上点「是」；以后手机上直接切，不会再弹。"
-                         : pcAdmin.isEmpty ? "电脑端版本太旧，更新后才能在手机上切。"
-                         : "管理员窗口（比如「管理员: PowerShell」）里要打字、粘贴、截屏，电脑得用管理员身份。切换时电脑端会重开，几秒后自动连回来。")
                 }
                 Section {
                     Button(role: .destructive) {

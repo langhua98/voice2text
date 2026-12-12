@@ -115,6 +115,16 @@ def _elevated(hwnd):
 
 _SNIP_EXES = ("snippingtool", "screenclippinghost")
 _user32.MonitorFromWindow.restype = wt.HANDLE
+
+
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hwndActive", wt.HWND), ("hwndFocus", wt.HWND),
+                ("hwndCapture", wt.HWND), ("hwndMenuOwner", wt.HWND), ("hwndMoveSize", wt.HWND),
+                ("hwndCaret", wt.HWND), ("rcCaret", wt.RECT)]
+
+
+_user32.GetGUIThreadInfo.argtypes = [wt.DWORD, ctypes.c_void_p]
+_user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.c_void_p]
 _user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
 _user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
 
@@ -309,3 +319,117 @@ def apply_replacements(text, rep):
         if a and a not in b and a in text:   # a 是 b 的一部分的话会越换越长，跳过
             text = text.replace(a, b)
     return text
+
+
+# ---------- 两指上下划：别翻出输入框的历史 ----------
+# 很多输入框（Claude、终端、聊天软件）光标在第一行按 ↑ 会翻出以前发过的话，在最后一行按 ↓ 也会翻。
+# 所以：光标已经在第一行时 ↑ 改成 Home（到行首），在最后一行时 ↓ 改成 End（到行尾）
+class _GUID(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+
+class _VARIANT(ctypes.Structure):   # 64 位下 24 字节
+    _fields_ = [("vt", ctypes.c_ushort), ("r1", ctypes.c_ushort), ("r2", ctypes.c_ushort), ("r3", ctypes.c_ushort),
+                ("data", ctypes.c_ulonglong * 2)]
+
+
+_IID_IAcc = _GUID(0x618736E0, 0x3C3D, 0x11CF, (ctypes.c_ubyte * 8)(0x81, 0x0C, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71))
+_oleacc = ctypes.WinDLL("oleacc")
+_oleacc.AccessibleObjectFromWindow.argtypes = [wt.HWND, wt.DWORD, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+_LOC = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_long), ctypes.POINTER(ctypes.c_long),
+                          ctypes.POINTER(ctypes.c_long), ctypes.POINTER(ctypes.c_long), _VARIANT)
+_FOCUS = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_VARIANT))
+_QI = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))
+_REL = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)
+_TERMINALS = ("windowsterminal", "powershell", "pwsh", "cmd", "conhost", "openconsole", "wezterm-gui",
+              "alacritty", "mintty", "putty", "kitty", "tabby", "hyper")
+
+
+def _vt(p):
+    return ctypes.cast(ctypes.cast(p, ctypes.POINTER(ctypes.c_void_p))[0], ctypes.POINTER(ctypes.c_void_p))
+
+
+def _acc(hwnd, objid):
+    p = ctypes.c_void_p()
+    if _oleacc.AccessibleObjectFromWindow(hwnd, objid, ctypes.byref(_IID_IAcc), ctypes.byref(p)) != 0 or not p.value:
+        return None
+    return p
+
+
+def _location(p, child=0):
+    l, t, w, h = ctypes.c_long(), ctypes.c_long(), ctypes.c_long(), ctypes.c_long()
+    v = _VARIANT()
+    v.vt = 3
+    v.data[0] = child
+    if _LOC(_vt(p)[22])(p, ctypes.byref(l), ctypes.byref(t), ctypes.byref(w), ctypes.byref(h), v) != 0 or h.value <= 0:
+        return None
+    return l.value, t.value, l.value + w.value, t.value + h.value
+
+
+def _caret_rect(hwnd):
+    """输入光标 (左, 上, 右, 下)"""
+    p = _acc(hwnd, 0xFFFFFFF8)   # OBJID_CARET
+    if not p:
+        return None
+    try:
+        r = _location(p)
+        return r if r and not (r[0] == 0 and r[1] == 0) else None
+    finally:
+        _REL(_vt(p)[2])(p)
+
+
+def _focused_rect(hwnd):
+    """有焦点的那个输入框的范围（浏览器、Electron 里是网页上的那个框）"""
+    p = _acc(hwnd, 0xFFFFFFFC)   # OBJID_CLIENT
+    if not p:
+        return None
+    try:
+        v = _VARIANT()
+        if _FOCUS(_vt(p)[18])(p, ctypes.byref(v)) != 0:
+            return None
+        if v.vt == 3:                                   # 子元素编号
+            return _location(p, int(v.data[0] & 0xFFFFFFFF))
+        if v.vt == 9 and v.data[0]:                     # 另一个对象
+            d = ctypes.c_void_p(v.data[0])
+            q = ctypes.c_void_p()
+            try:
+                if _QI(_vt(d)[0])(d, ctypes.byref(_IID_IAcc), ctypes.byref(q)) == 0 and q.value:
+                    try:
+                        return _location(q)
+                    finally:
+                        _REL(_vt(q)[2])(q)
+            finally:
+                _REL(_vt(d)[2])(d)
+        return None
+    finally:
+        _REL(_vt(p)[2])(p)
+
+
+def safe_vertical(key):
+    """key 是 "up" / "down"：光标已经在输入框第一行（↑）/ 最后一行（↓）就换成 home / end。
+    看不出来的就照原样按（记事本、文档这类多行编辑器一般看得出来）"""
+    if key not in ("up", "down"):
+        return key
+    fg = _user32.GetForegroundWindow()
+    if not fg:
+        return key
+    if _proc_name(fg).lower() in _TERMINALS:            # 终端里 ↑↓ 就是翻命令历史
+        return "home" if key == "up" else "end"
+    try:
+        ctypes.windll.ole32.CoInitialize(None)
+        info = _GUITHREADINFO(cbSize=ctypes.sizeof(_GUITHREADINFO))
+        tid = _user32.GetWindowThreadProcessId(fg, None)
+        focus = info.hwndFocus if tid and _user32.GetGUIThreadInfo(tid, ctypes.byref(info)) else None
+        h = focus or fg
+        c = _caret_rect(h)
+        box = _focused_rect(h)
+    except OSError:
+        return key
+    if not c or not box:
+        return key
+    line = max(8, c[3] - c[1])
+    if key == "up" and c[1] - box[1] < line * 1.3:      # 上面放不下一整行：已经在第一行
+        return "home"
+    if key == "down" and box[3] - c[3] < line * 1.3:    # 下面放不下一整行：已经在最后一行
+        return "end"
+    return key

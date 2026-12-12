@@ -897,6 +897,8 @@ class PhoneBridge:
                     k = arg.strip()
                     if k == "newline":   # 手机右划：聊天软件里换行不发送
                         k = "shiftenter" if self._style() == "chat" else "enter"
+                    elif k in ("up", "down"):   # 手机两指上下划：别让输入框翻出以前发过的话
+                        k = smart.safe_vertical(k)
                     self.typer.key(k)
                     if k == "screenshot":
                         self._watch_snip(conn)
