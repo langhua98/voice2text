@@ -51,6 +51,9 @@ final class Link: ObservableObject {
         case command(String, String)                 // S X：执行了语音命令（命令名、说的话）
         case replaced(String, String, String)        // S R：语音改字（原句、新句、说的话）
         case learned(String)                         // S L：记住了一个词
+        case windowAdmin(Bool)                       // S W 第 4 段：前台是管理员窗口，现在打不进去
+        case adminState(String)                      // S A：电脑身份 on / off / setup
+        case tip(String)                             // S T：电脑发来的提示（不是出错）
     }
 
     /// 收到电脑识别的消息（主线程）
@@ -456,12 +459,18 @@ final class Link: ObservableObject {
             let f = String(rest).components(separatedBy: "\t").map(Link.unescape)
             func at(_ i: Int) -> String { i < f.count ? f[i] : "" }
             switch kind {
-            case "W": onMessage(.target(at(0), at(1), at(2)))
+            case "W":
+                onMessage(.target(at(0), at(1), at(2)))
+                onMessage(.windowAdmin(at(3) == "admin"))
             case "X": onMessage(.command(at(0), at(1)))
             default: onMessage(.replaced(at(0), at(1), at(2)))
             }
         case "L":
             onMessage(.learned(Link.unescape(String(rest))))
+        case "A":
+            onMessage(.adminState(String(rest).trimmingCharacters(in: .whitespaces)))
+        case "T":
+            onMessage(.tip(Link.unescape(String(rest))))
         case "F", "C":
             let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
             guard let first = parts.first, let id = Int(first) else { return }
@@ -494,6 +503,8 @@ final class Link: ObservableObject {
     func learn(old: String, new: String) { send("L " + Link.escape(old) + "\t" + Link.escape(new)) }
     /// 按软件自动调整标点 开/关
     func setAutoStyle(_ on: Bool) { send("CFG style " + (on ? "1" : "0")) }
+    /// 电脑切到管理员 / 普通身份（电脑端会重开，连接断一下再自动连回来）
+    func setAdmin(_ on: Bool) { send("CFG admin " + (on ? "1" : "0")) }
 
     private func send(_ line: String) {
         guard isConnected else { return }

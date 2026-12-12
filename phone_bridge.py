@@ -19,14 +19,17 @@
     S C <编号> <文字>        AI 纠错后的这句（电脑上已经替换好）
     S E <说明>               出错提示
   电脑 -> 手机（两种识别方式都有）
-    S W <软件>\t<窗口标题>\t<风格>   字会打到哪儿（前台窗口变了就发）
+    S W <软件>\t<窗口标题>\t<风格>\t<admin|空>   字会打到哪儿（前台窗口变了就发）；admin = 管理员窗口，现在打不进去
     S X <命令>\t<说的话>              执行了语音命令（undo 要手机自己删上一句）
+    S A on|off|setup                 电脑的身份：on 管理员；off 普通（手机能直接切）；setup 普通（要先在电脑上点一次"是"）
+    S T <说明>                       给手机弹一个提示（不是出错）
     S X snipdone\t                   框选截图结束了（截完 / Esc / 点了别处），手机的"退出截屏"变回"截屏"
     S R <原句>\t<新句>\t<说的话>      语音改字："把 A 改成 B" 改好了
     S L <词>                          从你的改动里记住了这个词
   手机 -> 电脑（补充）
     L <原句>\t<改后>                  你在手机上改了上一句，电脑从里面学词
     CFG style 0|1                     按软件自动调整标点 关/开
+    CFG admin 0|1                     电脑切到普通 / 管理员身份（会重开电脑端，手机自动重连）
 手机通过扫电脑窗口里的二维码（v2t://connect?h=IP,IP&p=端口&c=配对码&n=电脑名）拿到连接信息。
 """
 import ctypes
@@ -252,10 +255,6 @@ EDITABLE = ("correct", "model", "words", "auto_style", "para_gap", "learned", "r
             "commands_off", "phrases", "app_styles", "close_to_tray", "overlay", "on_top", "hotkey", "admin")
 
 
-ADMIN_HINT = ("这个窗口是管理员权限的，Windows 不让普通程序往里打字、粘贴、截屏。"
-              "到电脑上「语音转文字 → 通用」打开「用管理员身份运行」就行")
-
-
 def load_config():
     """配对码 + 纠错设置，存在 %APPDATA%\\voice2text\\phone.json"""
     cfg = {}
@@ -346,6 +345,8 @@ class PhoneBridge:
     def __init__(self, on_event, engine_getter=lambda: None):
         self.on_event = on_event
         self.engine_getter = engine_getter     # 电脑上的 SenseVoice（手机只收音时用）
+        self.admin_state = lambda: "on"        # 电脑是不是管理员身份：on / off（手机能直接切）/ setup（要先在电脑上点一次）
+        self.on_admin = None                   # 手机要切管理员身份：on_admin(True/False) -> 给手机的说明
         self.cfg = load_config()
         self.code = self.cfg["code"]
         self.typer = Typer()
@@ -656,18 +657,16 @@ class PhoneBridge:
             self.fg = fg
             key = (fg["exe"], fg["title"], self._style(), fg.get("admin"))
             if key != last:
-                newly_admin = fg.get("admin") and (not last or last[3] is not True or last[0] != fg["exe"])
                 last = key
                 self.on_event("target", self.target())
                 c = self.client
                 if c:
-                    self._send_where(c)
-                    if newly_admin:
-                        self._send(c, "S E " + _escape(ADMIN_HINT))
+                    self._send_where(c)   # 管理员窗口：手机上会出"切到管理员"按钮
 
     def _send_where(self, conn):
         fg = self.fg
-        self._send(conn, "S W %s\t%s\t%s" % (_escape(fg["app"]), _escape(fg["title"]), self._style()))
+        self._send(conn, "S W %s\t%s\t%s\t%s" % (_escape(fg["app"]), _escape(fg["title"]), self._style(),
+                                               "admin" if fg.get("admin") else ""))
 
     # ----- 配对码防暴力猜 -----
     MAX_FAILS, FAIL_WINDOW, LOCK_SECS = 10, 600, 300
@@ -731,11 +730,15 @@ class PhoneBridge:
     def _serve(self):
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        try:
-            srv.bind(("0.0.0.0", PORT))
-        except OSError:
-            self.on_event("error", "端口 %d 被占用，是不是已经开了一个？" % PORT)
-            return
+        for i in range(30):          # 切换管理员身份时老的那个还没退完：等它放出端口（最多 15 秒）
+            try:
+                srv.bind(("0.0.0.0", PORT))
+                break
+            except OSError:
+                if i == 29:
+                    self.on_event("error", "端口 %d 被占用，是不是已经开了一个？" % PORT)
+                    return
+                time.sleep(0.5)
         srv.listen(4)
         self.on_event("listening", self.info())
         while True:
@@ -771,6 +774,7 @@ class PhoneBridge:
                 save_config(self.cfg)
             self.on_event("connected", name)
             self._send_where(conn)
+            self._send(conn, "S A " + self.admin_state())
             self.corrector.warm()   # 模型闲置被释放了的话，趁手机刚连上先加载回来
             for raw in f:
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
@@ -878,6 +882,10 @@ class PhoneBridge:
                         self.cfg["auto_style"] = v.strip() == "1"
                         save_config(self.cfg)
                         self._send_where(conn)
+                    elif k == "admin" and self.on_admin:
+                        msg = self.on_admin(v.strip() == "1")
+                        if msg:
+                            self._send(conn, "S T " + _escape(msg))
                 elif cmd == "PING":
                     self._send(conn, "PONG")
         except (OSError, ValueError):

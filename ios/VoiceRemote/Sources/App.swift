@@ -75,6 +75,9 @@ struct ContentView: View {
     @State private var targetApp = ""                   // 字会打到哪儿：电脑上的软件
     @State private var targetTitle = ""                 // 窗口标题（聊天对象、网页、文件名）
     @State private var targetStyle = "normal"           // chat / code / normal
+    @State private var targetAdmin = false              // 前台是管理员窗口，电脑现在是普通身份：打不进去
+    @State private var pcAdmin = ""                     // 电脑身份：on 管理员 / off 普通（能直接切）/ setup 普通（要先在电脑上点一次"是"）
+    @State private var adminSwitching = false
     @State private var everConnected = false            // 这次打开后连上过：断线时留在说话页显示「连接中…」
     @State private var showSettings = false
     @State private var showScanner = false
@@ -371,7 +374,8 @@ struct ContentView: View {
                 .animation(.easeInOut(duration: 0.15), value: titleText)
                 if link.isConnected && !targetApp.isEmpty {
                     targetLine
-                } else if !link.isConnected, let why = offlineReason {
+                }
+                if link.isConnected && targetAdmin { adminChip } else if !link.isConnected, let why = offlineReason {
                     Text(why)
                         .font(.system(size: S(11.5), weight: .medium))
                         .foregroundStyle(Palette.red.opacity(0.9))
@@ -438,6 +442,32 @@ struct ContentView: View {
         .transition(.opacity)
         .animation(.easeInOut(duration: 0.2), value: targetApp + targetTitle)
         .accessibilityLabel("字会打到 \(targetApp) \(targetTitle)")
+    }
+
+    /// 前台是管理员窗口：一键让电脑切到管理员身份
+    private var adminChip: some View {
+        Button { switchAdmin(true) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: adminSwitching ? "hourglass" : "lock.shield.fill")
+                Text(adminSwitching ? "电脑正在切换…" : "管理员窗口打不进去 · 点这里切到管理员")
+            }
+            .font(.system(size: S(11.5), weight: .semibold))
+            .foregroundStyle(Color.orange)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Color.orange.opacity(0.15)))
+        }
+        .buttonStyle(.plain)
+        .disabled(adminSwitching)
+        .accessibilityLabel("这个窗口是管理员权限，打不进去。点一下让电脑切到管理员身份")
+    }
+
+    private func switchAdmin(_ on: Bool) {
+        guard link.isConnected else { showToast("电脑还没连上"); return }
+        adminSwitching = true
+        link.setAdmin(on)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { adminSwitching = false }
     }
 
     private var titleText: String {
@@ -1122,6 +1152,22 @@ struct ContentView: View {
                     .disabled(history.isEmpty)
                 }
                 Section {
+                    Toggle(isOn: Binding(get: { pcAdmin == "on" }, set: { switchAdmin($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("电脑用管理员身份运行")
+                            if adminSwitching { Text("电脑正在切换，几秒后自动连回来").font(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                    .disabled(!link.isConnected || pcAdmin.isEmpty || adminSwitching)
+                } header: {
+                    Text("电脑权限")
+                } footer: {
+                    Text(pcAdmin == "setup"
+                         ? "管理员窗口（比如「管理员: PowerShell」）里要打字、粘贴、截屏，电脑得用管理员身份。第一次打开时电脑上会弹 Windows 确认框，要在电脑上点「是」；以后手机上直接切，不会再弹。"
+                         : pcAdmin.isEmpty ? "电脑端版本太旧，更新后才能在手机上切。"
+                         : "管理员窗口（比如「管理员: PowerShell」）里要打字、粘贴、截屏，电脑得用管理员身份。切换时电脑端会重开，几秒后自动连回来。")
+                }
+                Section {
                     Button(role: .destructive) {
                         showSettings = false
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { confirmDisconnect = true }
@@ -1441,6 +1487,13 @@ struct ContentView: View {
             serverError = e
             awaiting = false
             recorder.stop()
+        case .windowAdmin(let a):
+            targetAdmin = a
+        case .adminState(let st):
+            pcAdmin = st
+            adminSwitching = false
+        case .tip(let t):
+            showToast(t)
         case .target(let app, let title, let style):
             if app != targetApp && !targetApp.isEmpty {
                 UISelectionFeedbackGenerator().selectionChanged()   // 换了软件：轻轻震一下

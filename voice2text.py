@@ -161,20 +161,64 @@ def _has_run_key():
         return False
 
 
-def _has_task():
-    return _schtasks("/Query", "/TN", TASK_NAME)
+def _has_task(name=None):
+    return _schtasks("/Query", "/TN", name or TASK_NAME)
 
 
-def _make_task():
-    """管理员身份开机自启：注册表 Run 带不了管理员权限（会被系统跳过），只能用计划任务。
+TASK_RUN = "语音转文字（管理员启动）"
+
+
+def admin_state():
+    """on：现在是管理员；off：普通身份，但能免确认框切过去；setup：普通身份，要先在电脑上点一次「是」"""
+    if smart.is_admin():
+        return "on"
+    return "off" if _has_task(TASK_RUN) else "setup"
+
+
+def _window_flag(set_=None):
+    """切身份重开后窗口显示还是藏在托盘（重开的命令带不了参数，用个小文件传话）。
+    set_="show"/"hide" 写；不传就读一次并删掉，返回 "show"/"hide"/None"""
+    f = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "voice2text", "next_window")
+    try:
+        if set_:
+            with open(f, "w") as fh:
+                fh.write(set_)
+            return set_
+        with open(f) as fh:
+            v = fh.read().strip()
+        os.remove(f)
+        return v or None
+    except OSError:
+        return None
+
+
+def start_unelevated():
+    """管理员 -> 普通身份：让资源管理器去开（它是普通身份，开出来的程序也是普通身份）"""
+    exe = sys.executable if getattr(sys, "frozen", False) else None
+    if not exe:
+        return False
+    try:
+        subprocess.Popen(["explorer.exe", exe], creationflags=_NOWIN)
+        return True
+    except OSError:
+        return False
+
+
+def _make_task(name=TASK_NAME, logon=True):
+    """管理员身份的计划任务。logon=True：开机自启（注册表 Run 带不了管理员权限，会被系统跳过）；
+    logon=False：不自动跑，留着让手机/电脑随时"免确认框"切到管理员身份（建的时候要管理员，只需一次）。
     用 XML 建，好关掉"用电池时不启动""跑 3 天自动停"这些默认设置"""
     cmd = autostart_command()
     exe, _, args = cmd[1:].partition('" ')
+    if not logon:
+        args = args.replace("--hidden", "").strip() + " --no-elevate --from-task"
     user = os.environ.get("USERDOMAIN", "") + "\\" + os.environ.get("USERNAME", "")
     esc = lambda x: x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+    trigger = (f"<LogonTrigger><Enabled>true</Enabled><UserId>{esc(user)}</UserId><Delay>PT5S</Delay></LogonTrigger>"
+               if logon else "")
     xml = f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{esc(user)}</UserId><Delay>PT5S</Delay></LogonTrigger></Triggers>
+  <Triggers>{trigger}</Triggers>
   <Principals><Principal id="Author"><UserId>{esc(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -189,7 +233,7 @@ def _make_task():
     with open(f, "w", encoding="utf-16") as fh:
         fh.write(xml)
     try:
-        return _schtasks("/Create", "/TN", TASK_NAME, "/XML", f, "/F")
+        return _schtasks("/Create", "/TN", name, "/XML", f, "/F")
     finally:
         try:
             os.remove(f)
@@ -539,6 +583,8 @@ class Core:
         self.tray = None
         self.history = History()
         self.phone = PhoneBridge(self.on_phone, lambda: self.engine)
+        self.phone.admin_state = admin_state
+        self.phone.on_admin = lambda on: self.switch_admin(on)["msg"]
         self.overlay = Overlay(self)
 
     # ----- 推给界面 -----
@@ -625,6 +671,40 @@ class Core:
             self.phone.shutdown()   # 关掉自己开的 Ollama，释放纠错模型占的内存
         finally:
             os._exit(0)
+
+    def switch_admin(self, on, from_phone=True):
+        """切管理员 / 普通身份（电脑界面和手机都走这里）。返回 {"ok", "msg"}"""
+        p = self.phone
+        p.update({"admin": on})
+        _ADMIN_CFG[0] = on
+        if get_autostart():
+            set_autostart(True, admin=on)    # 开机自启方式跟着换
+        win_shown = not from_phone and self.window is not None
+
+        def restart_later():
+            _window_flag("show" if win_shown else "hide")
+            threading.Timer(0.6, self.quit).start()
+
+        if on:
+            if smart.is_admin():
+                return {"ok": True, "msg": "电脑已经是管理员身份了"}
+            if _has_task(TASK_RUN) and _schtasks("/Run", "/TN", TASK_RUN):
+                restart_later()
+                return {"ok": True, "msg": "电脑正在切到管理员身份，几秒后自动连回来"}
+            # 第一次：只能在电脑上点 Windows 的确认框
+            if relaunch_as_admin(["--no-elevate", "--wait-pid", str(os.getpid())]):
+                restart_later()
+                return {"ok": True, "msg": "电脑正在切到管理员身份（以后从手机切不会再弹框）"}
+            p.update({"admin": False})
+            _ADMIN_CFG[0] = False
+            return {"ok": False, "msg": "电脑上 Windows 弹了确认框，要在电脑上点「是」（只要这一次，以后手机直接切）"
+                    if from_phone else "没有同意 Windows 的弹窗，还是普通身份"}
+        if not smart.is_admin():
+            return {"ok": True, "msg": "电脑已经是普通身份了"}
+        if start_unelevated():
+            restart_later()
+            return {"ok": True, "msg": "电脑正在切回普通身份，几秒后自动连回来"}
+        return {"ok": True, "msg": "下次打开电脑端就是普通身份了"}
 
     def start_tray(self):
         icon = os.path.join(base_dir(), "icon.ico")
@@ -908,27 +988,8 @@ class Api:
         return get_autostart()
 
     def set_admin(self, on):
-        """通用页"用管理员身份运行"：打开就马上用管理员身份重开；关掉下次打开生效"""
-        c = self._core
-        on = bool(on)
-        c.phone.update({"admin": on})
-        _ADMIN_CFG[0] = on
-        if get_autostart():
-            set_autostart(True, admin=on)   # 自启方式跟着换
-        if on and not smart.is_admin():
-            if relaunch_as_admin(["--no-elevate", "--wait-pid", str(os.getpid())]):
-                threading.Timer(0.3, c.quit).start()
-                return {"ok": True, "msg": "正在用管理员身份重新打开…"}
-            c.phone.update({"admin": False})
-            _ADMIN_CFG[0] = False
-            return {"ok": False, "msg": "没有同意 Windows 的弹窗，还是普通身份"}
-        if not on and smart.is_admin():
-            return {"ok": True, "msg": "下次打开就是普通身份了"}
-        return {"ok": True, "msg": "已经是管理员身份了" if on else "已关闭"}
-
-    def set_autostart(self, on):
-        set_autostart(bool(on))
-        return get_autostart()
+        """通用页「用管理员身份运行」"""
+        return self._core.switch_admin(bool(on), from_phone=False)
 
     def capture_hotkey(self, on):
         self._core.hotkey_paused = bool(on)
@@ -958,12 +1019,22 @@ def main():
     want_admin = bool(load_config().get("admin"))
     _ADMIN_CFG[0] = want_admin
     if want_admin and not smart.is_admin() and "--no-elevate" not in sys.argv:
+        # 建过"管理员启动"任务就用它（不弹确认框），没有才弹
+        if _has_task(TASK_RUN) and _schtasks("/Run", "/TN", TASK_RUN):
+            _window_flag("hide" if hidden else "show")
+            os._exit(0)
         if relaunch_as_admin(["--no-elevate"]):
             os._exit(0)
+    flag = _window_flag()
+    if flag:
+        hidden = flag == "hide"
     core = Core()
     cfg = core.phone.cfg
-    if want_admin and smart.is_admin() and _has_run_key():
-        set_autostart(True)     # 以前是普通自启，换成管理员自启
+    if want_admin and smart.is_admin():
+        if _has_run_key():
+            set_autostart(True)     # 以前是普通自启，换成管理员自启
+        if not _has_task(TASK_RUN):
+            threading.Thread(target=_make_task, args=(TASK_RUN, False), daemon=True).start()   # 以后切管理员不用再点"是"
     sh = user32.GetSystemMetrics(1)
     w, h = 860, max(520, min(640, sh - 90))
     core.window = webview.create_window(
