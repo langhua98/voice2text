@@ -69,10 +69,11 @@ class History:
                 rec = next((x for x in reversed(self.items) if x["src"] == "phone"), None)
             if not rec or rec["text"] == text:
                 return None
-            rec.setdefault("orig", rec["text"])
+            prev = rec["text"]
+            rec.setdefault("orig", prev)
             rec["text"] = text
             self.dirty = True
-            return dict(rec)
+            return dict(rec, prev=prev)     # prev：这次改之前的样子（悬浮条显示改了什么）
 
     def edit(self, rid, text):
         with self.lock:

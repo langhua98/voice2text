@@ -252,7 +252,7 @@ DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": [],
 
 # 界面能改的设置
 EDITABLE = ("correct", "model", "words", "auto_style", "para_gap", "learned", "replace",
-            "commands_off", "phrases", "app_styles", "close_to_tray", "overlay", "on_top", "hotkey", "admin", "overlay_pos")
+            "commands_off", "phrases", "app_styles", "close_to_tray", "overlay", "on_top", "hotkey", "admin", "overlay_pos", "overlay_style", "overlay_xy")
 
 
 def load_config():
@@ -804,6 +804,7 @@ class PhoneBridge:
                             session = AudioSession(
                                 eng, lambda t, c=conn: self._asr_partial(c, t),
                                 lambda t, c=conn: self._asr_final(c, t))
+                            session.on_level = lambda v: self.on_event("level", v)
                             self.sessions.add(session)
                     elif arg.startswith("STOP") and session:
                         session.stop()

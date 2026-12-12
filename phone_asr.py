@@ -365,11 +365,14 @@ class AudioSession:
         self.on_final = on_final
         self.q = queue.Queue()
         self.drop_flag = False
+        self.on_level = None            # 每段声音的大小 0~1（悬浮条音量条用）
         threading.Thread(target=self._worker, daemon=True).start()
 
     def feed_b64(self, s):
         pcm = np.frombuffer(base64.b64decode(s), dtype="<i2").astype(np.float32) / 32768.0
         self.q.put(pcm)
+        if self.on_level and len(pcm):
+            self.on_level(min(1.0, float(np.sqrt(np.mean(pcm * pcm))) * 14))
 
     def stop(self):
         self.q.put(None)

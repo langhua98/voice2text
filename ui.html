@@ -458,10 +458,18 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
           <label class="sw"><input type="checkbox" id="closeTray"><i></i></label>
         </div>
         <div class="set">
-          <div class="t"><b>说话时显示悬浮条</b><span>显示字会打到哪儿和正在说的话；不抢输入框的光标，鼠标也能点穿它</span></div>
-          <select id="ovPos" class="sel" title="悬浮条放在哪儿"><option value="caret">跟着输入光标</option><option value="bottom">屏幕下方</option></select>
+          <div class="t"><b>说话时显示悬浮条</b><span>显示字会打到哪儿、音量、正在说的话、AI 纠错改了什么；不抢输入框的光标，鼠标也能点穿它</span></div>
           <button class="btn sm" id="ovTest">试一下</button>
           <label class="sw"><input type="checkbox" id="overlay"><i></i></label>
+        </div>
+        <div class="set">
+          <div class="t"><b>悬浮条样式</b><span>精简：一行，只显示最后几个字（字已经打进软件里了，不用看两遍）；完整：最多两行</span></div>
+          <select id="ovStyle" title="悬浮条样式"><option value="compact">精简</option><option value="full">完整</option></select>
+        </div>
+        <div class="set">
+          <div class="t"><b>悬浮条位置</b><span id="ovPosDesc">跟着输入光标：放在你正在打字那一行的上面，往下换行的字不会被挡；拿不到光标的软件放屏幕下方。全屏看视频、玩游戏时放屏幕上方</span></div>
+          <button class="btn sm" id="ovDrag">拖动设置</button>
+          <select id="ovPos" title="悬浮条放在哪儿"><option value="caret">跟着输入光标</option><option value="bottom">屏幕下方</option><option value="custom">自己拖的位置</option></select>
         </div>
         <div class="set">
           <div class="t"><b>窗口置顶</b><span>这个窗口总在其他窗口上面</span></div>
@@ -888,8 +896,19 @@ $('admin').onchange = async () => {
 };
 $('closeTray').onchange = () => setCfg({ close_to_tray: $('closeTray').checked });
 $('overlay').onchange = () => setCfg({ overlay: $('overlay').checked });
-$('ovPos').onchange = () => setCfg({ overlay_pos: $('ovPos').value },
-  $('ovPos').value === 'caret' ? '悬浮条跟着输入光标（有些软件拿不到光标，就放屏幕下方）' : '悬浮条放在屏幕下方');
+$('ovPos').onchange = () => {
+  const v = $('ovPos').value;
+  if (v === 'custom' && !(S.cfg && S.cfg.overlay_xy)) { $('ovDrag').click(); return; }   // 还没拖过：先拖
+  setCfg({ overlay_pos: v }, v === 'caret' ? '悬浮条跟着输入光标（有些软件拿不到光标，就放屏幕下方）'
+    : v === 'custom' ? '悬浮条放在你拖的位置' : '悬浮条放在屏幕下方');
+};
+$('ovStyle').onchange = () => setCfg({ overlay_style: $('ovStyle').value }, $('ovStyle').value === 'compact' ? '悬浮条：精简' : '悬浮条：完整');
+$('ovDrag').onclick = async () => {
+  if (!api()) return;
+  if (!$('overlay').checked) return toast('先打开悬浮条');
+  const ok = await api().overlay_drag();
+  toast(ok ? '把悬浮条拖到想放的位置，再点它上面的「完成」' : '悬浮条还没准备好，过几秒再试');
+};
 $('ovTest').onclick = () => { if (!$('overlay').checked) return toast('先打开悬浮条'); api() && api().preview_overlay(); };
 $('onTop').onchange = () => setCfg({ on_top: $('onTop').checked }, $('onTop').checked ? '窗口已置顶' : '已取消置顶');
 function drawHotkey() {
@@ -999,6 +1018,7 @@ const app = {
       : '<div class="muted">还没有手机连过。</div>';
   },
   autostart(on) { $('autostart').checked = !!on; },
+  overlay_pos(v) { $('ovPos').value = v; if (S.cfg) S.cfg.overlay_xy = S.cfg.overlay_xy || [0.5, 0.5]; toast('记住了，说话时悬浮条就在这里'); },
   toast,
   hotkeyFailed() { $('hkTip').textContent = '快捷键启动失败（可能被安全软件拦了），请点顶部的麦克风按钮开始 / 停止'; $('hkTip').style.color = 'var(--red)'; },
 };
@@ -1014,7 +1034,8 @@ function applyBoot(b) {
   $('admin').checked = b.admin;
   if (b.is_admin) $('adminDesc').textContent = '现在就是管理员身份：管理员窗口里也能打字、粘贴、截屏';
   $('autostart').checked = b.autostart; $('closeTray').checked = b.cfg.close_to_tray;
-  $('overlay').checked = b.cfg.overlay; $('ovPos').value = b.cfg.overlay_pos || 'caret'; $('onTop').checked = b.cfg.on_top;
+  $('overlay').checked = b.cfg.overlay; $('ovPos').value = b.cfg.overlay_pos || 'caret';
+  $('ovStyle').value = b.cfg.overlay_style || 'compact'; $('onTop').checked = b.cfg.on_top;
   $('fixModel').innerHTML = '<option>' + esc(b.cfg.model) + '</option>';
   drawHotkey(); drawWords(); drawReps(); drawCmds(); drawPhrases(); drawApps();
   if (!S.linked) go('conn');      // 手机还没连：先把二维码亮出来
