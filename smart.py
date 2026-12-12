@@ -75,6 +75,67 @@ def _proc_name(hwnd):
         _kernel32.CloseHandle(h)
 
 
+# ---------- 管理员权限 ----------
+# Windows 规定：普通权限的程序不能往管理员权限的窗口里打字、按键（粘贴、截屏快捷键也算）
+def is_admin():
+    """这个程序自己是不是用管理员身份运行的"""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+_adv = ctypes.WinDLL("advapi32", use_last_error=True)
+_adv.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+_adv.GetTokenInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD, ctypes.POINTER(wt.DWORD)]
+
+
+def _elevated(hwnd):
+    """这个窗口是不是管理员权限的程序（打不开它的权限信息，也当它是）"""
+    pid = wt.DWORD()
+    _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return False
+    h = _kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return False
+    tok = wt.HANDLE()
+    try:
+        if not _adv.OpenProcessToken(h, 0x0008, ctypes.byref(tok)):   # TOKEN_QUERY
+            return ctypes.get_last_error() == 5     # 拒绝访问：权限比我们高
+        try:
+            v, n = wt.DWORD(), wt.DWORD()
+            ok = _adv.GetTokenInformation(tok, 20, ctypes.byref(v), 4, ctypes.byref(n))  # TokenElevation
+            return bool(ok and v.value)
+        finally:
+            _kernel32.CloseHandle(tok)
+    finally:
+        _kernel32.CloseHandle(h)
+
+
+_SNIP_EXES = ("snippingtool", "screenclippinghost")
+_user32.MonitorFromWindow.restype = wt.HANDLE
+_user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
+_user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+
+
+def snipping():
+    """Windows 框选截图的遮罩是不是正在屏幕上（截图工具的进程、盖满整个屏幕的窗口）"""
+    hwnd = _user32.GetForegroundWindow()
+    if not hwnd or _proc_name(hwnd).lower() not in _SNIP_EXES:
+        return False
+    r = wt.RECT()
+    _user32.GetWindowRect(hwnd, ctypes.byref(r))
+    mon = _user32.MonitorFromWindow(hwnd, 2)
+    class MI(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+    mi = MI(); mi.cbSize = ctypes.sizeof(MI)
+    if not _user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+        return True
+    m = mi.rcMonitor
+    return r.right - r.left >= m.right - m.left and r.bottom - r.top >= m.bottom - m.top
+
+
 def _title(hwnd):
     n = _user32.GetWindowTextLengthW(hwnd)
     if n <= 0:
@@ -88,7 +149,7 @@ def foreground():
     """当前前台窗口：{"exe": 进程名小写, "app": 显示名, "title": 窗口标题（去掉软件名）, "style": 风格}"""
     hwnd = _user32.GetForegroundWindow()
     if not hwnd:
-        return {"exe": "", "app": "", "title": "", "style": "normal"}
+        return {"exe": "", "app": "", "title": "", "style": "normal", "admin": False}
     exe = _proc_name(hwnd).lower()
     title = _title(hwnd).strip()
     app, style = APPS.get(exe, (None, "normal"))
@@ -110,7 +171,8 @@ def foreground():
     t = re.sub(r"\s*(和另外 \d+ 个页面|and \d+ more pages?)\s*", "", t)
     if t.strip().lower() == app.lower():
         t = ""
-    return {"exe": exe, "app": app, "title": t.strip()[:60], "style": style}
+    return {"exe": exe, "app": app, "title": t.strip()[:60], "style": style,
+            "admin": _elevated(hwnd) and not is_admin()}   # 打不进去：窗口是管理员的，我们不是
 
 
 # ---------- 按软件调整标点 ----------

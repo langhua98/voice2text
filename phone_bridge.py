@@ -21,6 +21,7 @@
   电脑 -> 手机（两种识别方式都有）
     S W <软件>\t<窗口标题>\t<风格>   字会打到哪儿（前台窗口变了就发）
     S X <命令>\t<说的话>              执行了语音命令（undo 要手机自己删上一句）
+    S X snipdone\t                   框选截图结束了（截完 / Esc / 点了别处），手机的"退出截屏"变回"截屏"
     S R <原句>\t<新句>\t<说的话>      语音改字："把 A 改成 B" 改好了
     S L <词>                          从你的改动里记住了这个词
   手机 -> 电脑（补充）
@@ -248,7 +249,11 @@ DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": [],
 
 # 界面能改的设置
 EDITABLE = ("correct", "model", "words", "auto_style", "para_gap", "learned", "replace",
-            "commands_off", "phrases", "app_styles", "close_to_tray", "overlay", "on_top", "hotkey")
+            "commands_off", "phrases", "app_styles", "close_to_tray", "overlay", "on_top", "hotkey", "admin")
+
+
+ADMIN_HINT = ("这个窗口是管理员权限的，Windows 不让普通程序往里打字、粘贴、截屏。"
+              "到电脑上「语音转文字 → 通用」打开「用管理员身份运行」就行")
 
 
 def load_config():
@@ -561,7 +566,33 @@ class PhoneBridge:
         self._forget_last()
         label = "newline" if cmd[0] == "newline" else name
         self._send(conn, "S X %s\t%s" % (label, _escape(spoken)))
+        if name == "screenshot":
+            self._watch_snip(conn)
         self.on_event("command", smart.LABELS.get(label, label))
+
+    def _watch_snip(self, conn):
+        """按了截屏：等框选截图的遮罩出来，再等它消失（截完、按了 Esc、点了别处），
+        然后告诉手机「截完了」，手机上的「退出截屏」变回「截屏」"""
+        self.snip_epoch = getattr(self, "snip_epoch", 0) + 1
+        me = self.snip_epoch
+
+        def run():
+            t0 = time.time()
+            seen = False
+            gone = 0
+            while time.time() - t0 < 180 and me == self.snip_epoch:
+                time.sleep(0.25)
+                on = smart.snipping()
+                if on:
+                    seen, gone = True, 0
+                elif seen or time.time() - t0 > 4:   # 4 秒还没出来：没截成
+                    gone += 1
+                    if gone >= 2 or not seen:
+                        break
+            if me == self.snip_epoch and self.client is conn:
+                self._send(conn, "S X snipdone\t")
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _edit_last(self, conn, a, b, spoken):
         """把上一句里的 a 换成 b：电脑上只退格改动的部分，再补上新字"""
@@ -623,13 +654,16 @@ class PhoneBridge:
             if fg.get("exe") == "语音转文字" or _own_window():
                 continue          # 点了这个程序自己的窗口（主窗口、悬浮条），不算换了地方
             self.fg = fg
-            key = (fg["exe"], fg["title"], self._style())
+            key = (fg["exe"], fg["title"], self._style(), fg.get("admin"))
             if key != last:
+                newly_admin = fg.get("admin") and (not last or last[3] is not True or last[0] != fg["exe"])
                 last = key
                 self.on_event("target", self.target())
                 c = self.client
                 if c:
                     self._send_where(c)
+                    if newly_admin:
+                        self._send(c, "S E " + _escape(ADMIN_HINT))
 
     def _send_where(self, conn):
         fg = self.fg
@@ -827,6 +861,8 @@ class PhoneBridge:
                     if k == "newline":   # 手机右划：聊天软件里换行不发送
                         k = "shiftenter" if self._style() == "chat" else "enter"
                     self.typer.key(k)
+                    if k == "screenshot":
+                        self._watch_snip(conn)
                 elif cmd == "D" and arg.strip().isdigit():
                     self.region.reset()
                     self.text_skip = False

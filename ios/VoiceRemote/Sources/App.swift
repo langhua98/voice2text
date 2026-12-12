@@ -1291,7 +1291,7 @@ struct ContentView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { if sentToken == tk { showSent = false } }
     }
 
-    /// 截屏键：第一次框选截图，第二次退出截图；20 秒没动自动复原
+    /// 截屏键：第一次框选截图，第二次退出截图。电脑截完会告诉手机（S X snipdone）；老版电脑端不说，就 20 秒后自动复原
     private func toggleSnip() {
         if snipping {
             pressKey("escape")
@@ -1448,6 +1448,10 @@ struct ContentView: View {
             targetApp = app
             targetTitle = title
             targetStyle = style
+        case .command("snipdone", _):
+            // 电脑说框选截图结束了（截完 / Esc / 点了别处）
+            snipToken += 1
+            snipping = false
         case .command(let name, let spoken):
             dropSpoken(spoken)
             switch name {
