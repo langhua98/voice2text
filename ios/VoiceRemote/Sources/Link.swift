@@ -60,6 +60,9 @@ final class Link: ObservableObject {
     static let unreachable = "连不上电脑，确认手机和电脑在同一个 WiFi"
 
     @Published var state: State = .idle
+    /// 来回一趟要多久（秒），PING 到 PONG；nil = 还不知道。顶部信号点用
+    @Published var rtt: Double?
+    private var pingSent: Date?
 
     private var target: Target?
     private var hostIndex = 0          // 正在试 target.hosts 里的第几个
@@ -352,6 +355,8 @@ final class Link: ObservableObject {
         attemptTimeout = nil
         pingTimer?.invalidate()
         pingTimer = nil
+        pingSent = nil
+        rtt = nil
         conn?.cancel()
         conn = nil
         buffer = Data()
@@ -375,7 +380,13 @@ final class Link: ObservableObject {
             let line = String(decoding: buffer[buffer.startIndex..<i], as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             buffer.removeSubrange(buffer.startIndex...i)
-            if line.hasPrefix("S ") {
+            if line == "PONG" {
+                if let p = pingSent {
+                    let r = Date().timeIntervalSince(p)
+                    rtt = rtt.map { $0 * 0.6 + r * 0.4 } ?? r   // 平滑一下，别一跳一跳
+                    pingSent = nil
+                }
+            } else if line.hasPrefix("S ") {
                 handleServer(line)
             } else if line.hasPrefix("OK") {
                 attemptTimeout?.cancel()
@@ -403,6 +414,7 @@ final class Link: ObservableObject {
                         self.lost()
                         return
                     }
+                    if self.pingSent == nil { self.pingSent = Date() }
                     self.write("PING")
                 }
             } else if line.hasPrefix("ERR") {
