@@ -10,7 +10,7 @@ a = Analysis(
     ['voice2text.py'],
     pathex=[],
     binaries=binaries,
-    datas=[('models', 'models'), ('ui.html', '.'), ('icon.ico', '.')],
+    datas=[('models', 'models'), ('ui.html', '.'), ('overlay.html', '.'), ('icon.ico', '.')],  # overlay.html 是说话时的悬浮条
     hiddenimports=['segno'],  # 生成手机扫的二维码
     hookspath=[],
     hooksconfig={},

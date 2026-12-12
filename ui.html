@@ -4,416 +4,1008 @@
 <meta charset="utf-8">
 <title>语音转文字</title>
 <style>
+/* 深色为主，和手机 App 一个样子；颜色只用来表示状态：
+   蓝 = 空闲/正在说，红 = 正在听，绿 = 已发出/已连接，黄 = 已纠正 */
 :root {
-  --bg: #f4f5f7; --surface: #ffffff; --text: #16181d; --muted: #8a8f98;
-  --line: #e9ebef; --accent: #4f46e5; --accent-2: #6366f1; --accent-soft: #eef0ff;
-  --rec: #ef4444; --rec-soft: rgba(239, 68, 68, .16); --ok: #16a34a;
-  --ghost: #ebedf1; --ghost-hover: #e1e4e9;
-  --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 4px 14px rgba(16, 24, 40, .05);
-  --dock: rgba(255, 255, 255, .86);
+  --bg: #0a0a0d; --side: #0f0f13; --card: #17171c; --card-2: #1f1f26; --hover: #24242c;
+  --line: #26262e; --text: #f2f2f5; --muted: #8e8e98; --faint: #5c5c66;
+  --blue: #0a84ff; --red: #ff453a; --green: #30d158; --yellow: #ffd60a;
+  --input: #111116; --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 8px 24px rgba(0,0,0,.25);
+  --qr-bg: #fff;
 }
-@media (prefers-color-scheme: dark) {
+@media (prefers-color-scheme: light) {
   :root {
-    --bg: #131417; --surface: #1d1f24; --text: #eceef2; --muted: #7f8592;
-    --line: #2a2d34; --accent: #6366f1; --accent-2: #818cf8; --accent-soft: #262a48;
-    --rec: #f05252; --rec-soft: rgba(240, 82, 82, .2); --ok: #4ade80;
-    --ghost: #262930; --ghost-hover: #30343c;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 18px rgba(0, 0, 0, .25);
-    --dock: rgba(24, 26, 30, .88);
+    --bg: #f2f2f7; --side: #ebebf0; --card: #ffffff; --card-2: #f4f4f8; --hover: #e9e9ef;
+    --line: #e2e2e8; --text: #1c1c1e; --muted: #6e6e78; --faint: #a4a4ad;
+    --blue: #007aff; --red: #ff3b30; --green: #28a745; --yellow: #d9a400;
+    --input: #f6f6f9; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 18px rgba(0,0,0,.05);
   }
 }
 * { box-sizing: border-box; margin: 0; }
 html, body { height: 100%; }
 body {
   font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-  background: var(--bg); color: var(--text);
-  display: flex; flex-direction: column; overflow: hidden;
-  user-select: none; -webkit-font-smoothing: antialiased;
+  font-size: 13.5px; background: var(--bg); color: var(--text);
+  display: flex; flex-direction: column; overflow: hidden; user-select: none;
+  -webkit-font-smoothing: antialiased;
 }
-button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
-svg { display: block; }
-
-/* 顶部 */
-header { display: flex; align-items: center; gap: 10px; padding: 16px 18px 10px; }
-.title { font-size: 17px; font-weight: 650; letter-spacing: .2px; }
-.sub { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-top: 3px; }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: #c5c9d1; transition: background .2s; }
-body[data-state="ready"] .dot { background: var(--ok); }
-body[data-state="recording"] .dot { background: var(--rec); animation: blink 1s infinite; }
-body[data-state="finishing"] .dot { background: #f59e0b; }
-@keyframes blink { 50% { opacity: .35; } }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { border: 0; background: none; cursor: pointer; }
+svg { display: block; flex: none; }
 .grow { flex: 1; }
-.icon-btn {
-  width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center;
-  color: var(--muted); transition: background .15s, color .15s;
-}
-.icon-btn:hover { background: var(--ghost); color: var(--text); }
-.icon-btn.on { background: var(--accent-soft); color: var(--accent-2); }
+.muted { color: var(--muted); }
+.hidden { display: none !important; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
+:hover::-webkit-scrollbar-thumb { background-color: var(--line); }
 
-/* 列表 */
-main { flex: 1; overflow-y: auto; padding: 6px 14px 16px 18px; scroll-behavior: smooth; }
-main::-webkit-scrollbar { width: 8px; }
-main::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; border: 2px solid var(--bg); }
-main:hover::-webkit-scrollbar-thumb { background: #c9cdd4; }
-.card {
-  background: var(--surface); border-radius: 14px; box-shadow: var(--shadow);
-  padding: 13px 14px 9px 16px; margin-bottom: 10px;
-  animation: pop .28s cubic-bezier(.2, .8, .2, 1);
-  border: 1px solid transparent; transition: border-color .15s;
+/* ---------- 顶部状态条 ---------- */
+.top {
+  display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--line); background: var(--side); min-height: 58px;
 }
-.card:focus-within { border-color: var(--accent-2); }
-@keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.98); } }
-.txt {
-  font-size: 15.5px; line-height: 1.65; outline: none; user-select: text;
-  word-break: break-word; white-space: pre-wrap; cursor: text;
+.pill {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px;
+  border-radius: 10px; background: var(--card); border: 1px solid var(--line);
+  white-space: nowrap; overflow: hidden; min-width: 0; max-width: 100%;
 }
-.meta { display: flex; align-items: center; margin-top: 6px; }
-.time { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.copy {
-  margin-left: auto; display: inline-flex; align-items: center; gap: 5px;
-  font-size: 12.5px; font-weight: 600; color: var(--accent-2);
-  background: var(--accent-soft); padding: 5px 11px 5px 9px; border-radius: 8px;
-  transition: transform .1s, filter .15s;
+.pill .lbl { color: var(--muted); font-size: 12px; }
+.pill .val { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.dot.green { background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 22%, transparent); }
+.dot.red { background: var(--red); box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 25%, transparent); animation: blink 1s infinite; }
+.dot.blue { background: var(--blue); }
+.dot.yellow { background: var(--yellow); }
+@keyframes blink { 50% { opacity: .35; } }
+#pTarget { flex: 1 1 200px; }
+.badge {
+  font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 6px;
+  background: var(--card-2); color: var(--muted); flex: none;
 }
-.copy:hover { filter: brightness(.96); }
-.copy:active { transform: scale(.95); }
-.copy.done { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); }
-
-/* 空状态 */
-.empty {
-  height: 100%; display: flex; flex-direction: column; align-items: center;
-  justify-content: center; text-align: center; color: var(--muted); padding-bottom: 24px;
+.badge.chat { color: var(--green); } .badge.code { color: var(--blue); } .badge.doc { color: var(--yellow); }
+.mic-pill { padding-right: 4px; gap: 10px; }
+.rec-btn {
+  width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--blue); color: #fff; transition: transform .1s, background .2s;
 }
-.empty .art {
-  width: 84px; height: 84px; border-radius: 28px; display: grid; place-items: center;
-  background: var(--surface); box-shadow: var(--shadow); color: var(--accent-2); margin-bottom: 20px;
-}
-.empty h2 { font-size: 16px; font-weight: 600; color: var(--text); margin-bottom: 8px; }
-.empty p { font-size: 13px; line-height: 1.9; }
-kbd {
-  font: inherit; font-size: 12px; font-weight: 600; color: var(--text);
-  background: var(--surface); border: 1px solid var(--line); border-bottom-width: 2px;
-  border-radius: 6px; padding: 1px 7px; margin: 0 2px;
-}
-
-/* 底部操作区 */
-footer {
-  background: var(--dock); backdrop-filter: blur(14px);
-  border-top: 1px solid var(--line); padding: 10px 18px 14px;
-}
-.live {
-  height: 26px; display: flex; align-items: center; justify-content: center; gap: 10px;
-  font-size: 13px; color: var(--muted);
-}
-.live .timer { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--rec); display: none; }
-.bars { display: none; align-items: center; gap: 3px; height: 18px; }
-.bars i { width: 3px; height: 4px; border-radius: 2px; background: var(--rec); transition: height .09s; }
-body[data-state="recording"] .timer { display: inline; }
-body[data-state="recording"] .bars { display: flex; }
-
-.row { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
-.ghost {
-  width: 96px; height: 40px; border-radius: 12px; background: var(--ghost);
-  font-size: 13.5px; font-weight: 550; display: inline-flex; align-items: center;
-  justify-content: center; gap: 6px; transition: background .15s, transform .1s;
-}
-.ghost:hover { background: var(--ghost-hover); }
-.ghost:active { transform: scale(.97); }
-
-.mic-wrap { position: relative; width: 76px; height: 76px; display: grid; place-items: center; }
-.ring {
-  position: absolute; inset: 4px; border-radius: 50%; background: var(--rec-soft);
-  transform: scale(var(--lvl, 1)); opacity: 0; transition: transform .1s ease-out, opacity .2s;
-}
-body[data-state="recording"] .ring { opacity: 1; }
-.mic {
-  position: relative; width: 68px; height: 68px; border-radius: 50%; color: #fff;
-  background: linear-gradient(145deg, var(--accent-2), var(--accent));
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent) 45%, transparent);
-  display: grid; place-items: center; transition: transform .12s, box-shadow .2s, background .2s;
-}
-.mic:hover { transform: translateY(-1px) scale(1.03); }
-.mic:active { transform: scale(.95); }
-.mic .i-stop, .mic .i-spin { display: none; }
-body[data-state="recording"] .mic {
-  background: linear-gradient(145deg, #f87171, var(--rec));
-  box-shadow: 0 6px 18px color-mix(in srgb, var(--rec) 45%, transparent);
-}
-body[data-state="recording"] .mic .i-mic { display: none; }
-body[data-state="recording"] .mic .i-stop { display: block; }
-body[data-state="loading"] .mic, body[data-state="finishing"] .mic {
-  background: var(--ghost); color: var(--muted); box-shadow: none; pointer-events: none;
-}
-body[data-state="loading"] .mic .i-mic, body[data-state="finishing"] .mic .i-mic { display: none; }
-body[data-state="loading"] .mic .i-spin, body[data-state="finishing"] .mic .i-spin {
-  display: block; animation: spin .9s linear infinite;
-}
+.rec-btn:hover { transform: scale(1.06); }
+.rec-btn:active { transform: scale(.94); }
+body[data-state="recording"] .rec-btn { background: var(--red); box-shadow: 0 0 0 calc(var(--lvl, 0) * 8px + 2px) color-mix(in srgb, var(--red) 25%, transparent); }
+body[data-state="loading"] .rec-btn, body[data-state="finishing"] .rec-btn { background: var(--card-2); color: var(--muted); pointer-events: none; }
+.rec-btn .i-stop, .rec-btn .i-spin { display: none; }
+body[data-state="recording"] .rec-btn .i-mic { display: none; }
+body[data-state="recording"] .rec-btn .i-stop { display: block; }
+body[data-state="loading"] .rec-btn .i-mic, body[data-state="finishing"] .rec-btn .i-mic { display: none; }
+body[data-state="loading"] .rec-btn .i-spin, body[data-state="finishing"] .rec-btn .i-spin { display: block; animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.hint { text-align: center; font-size: 12px; color: var(--muted); margin-top: 10px; }
 
-/* 手机连接 */
-#phoneBtn.linked { color: var(--ok); }
-.phone-panel {
-  display: none; margin: 0 14px 8px 18px; padding: 12px 14px; border-radius: 14px;
-  background: var(--surface); box-shadow: var(--shadow); font-size: 13px; line-height: 1.8;
+/* ---------- 左边导航 + 内容 ---------- */
+.body { flex: 1; display: flex; min-height: 0; }
+nav {
+  width: 148px; flex: none; padding: 10px 8px; background: var(--side);
+  border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px;
 }
-.phone-panel.show { display: block; animation: pop .2s ease-out; }
-.phone-panel { text-align: center; }
-.phone-panel .qr { display: flex; justify-content: center; }
-.phone-panel .qr svg { width: 176px; height: 176px; border-radius: 10px; shape-rendering: crispEdges; }
-.phone-panel .qr-title { font-size: 14px; font-weight: 600; margin-top: 8px; }
-.phone-panel.linked .qr { display: none; }
-.phone-panel.linked .qr-title { color: var(--ok); }
-.phone-panel .tip { color: var(--muted); font-size: 12px; margin-top: 4px; line-height: 1.6; }
-.link-btn { font-size: 11.5px; color: var(--accent-2); margin-top: 2px; padding: 2px 6px; border-radius: 6px; }
-.link-btn:hover { background: var(--accent-soft); }
-.phone-panel .fix { text-align: left; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; }
-.fix-row { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-.fix-status { font-size: 11.5px; color: var(--muted); }
-.fix-status.ok { color: var(--ok); }
-.fix-tip { color: var(--muted); font-size: 11.5px; line-height: 1.6; margin: 4px 0 6px; }
-.fix-label { display: block; color: var(--muted); font-size: 11.5px; margin-top: 6px; }
-.fix textarea, .fix input:not([type]) {
-  width: 100%; margin-top: 3px; font: inherit; font-size: 12.5px; color: var(--text);
-  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; resize: vertical;
+nav button {
+  display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px;
+  border-radius: 9px; color: var(--muted); font-weight: 550; text-align: left;
+  transition: background .12s, color .12s;
 }
-.fix-label input { width: auto !important; margin-left: 4px; }
-.card.fixed .txt { animation: flash 1.2s ease-out; }
-@keyframes flash { from { background: color-mix(in srgb, var(--ok) 22%, transparent); } }
-.phone-panel .tip.small { font-size: 11px; opacity: .8; user-select: text; font-variant-numeric: tabular-nums; }
-.tag {
-  font-size: 11px; font-weight: 600; color: var(--accent-2); background: var(--accent-soft);
-  padding: 1px 6px; border-radius: 5px; margin-left: 6px;
+nav button:hover { background: var(--hover); color: var(--text); }
+nav button.on { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
+nav button.on svg { color: var(--blue); }
+nav .ver { margin-top: auto; font-size: 11px; color: var(--faint); padding: 6px 10px; }
+main { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 20px 24px; }
+.page { display: none; max-width: 820px; margin: 0 auto; }
+.page.on { display: block; animation: fade .18s ease-out; }
+@keyframes fade { from { opacity: 0; transform: translateY(4px); } }
+h1 { font-size: 19px; font-weight: 650; margin-bottom: 4px; }
+.sub { color: var(--muted); font-size: 12.5px; margin-bottom: 14px; line-height: 1.6; }
+.card {
+  background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  padding: 14px 16px; margin-bottom: 12px; box-shadow: var(--shadow);
 }
+.card h2 { font-size: 14px; font-weight: 650; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+.card h2 .muted { font-weight: 400; font-size: 12px; }
+.row { display: flex; align-items: center; gap: 10px; }
+.row + .row { margin-top: 10px; }
+.set { display: flex; align-items: center; gap: 12px; padding: 11px 0; border-top: 1px solid var(--line); }
+.set:first-of-type { border-top: 0; padding-top: 2px; }
+.set .t { flex: 1; min-width: 0; }
+.set .t b { display: block; font-weight: 600; }
+.set .t span { color: var(--muted); font-size: 12px; line-height: 1.55; display: block; margin-top: 2px; }
 
-/* 提示条 */
+.btn {
+  height: 32px; padding: 0 12px; border-radius: 9px; background: var(--card-2);
+  border: 1px solid var(--line); font-weight: 550; display: inline-flex; align-items: center; gap: 6px;
+  white-space: nowrap; transition: background .12s, transform .1s;
+}
+.btn:hover { background: var(--hover); }
+.btn:active { transform: scale(.97); }
+.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+.btn.danger:hover { color: var(--red); }
+.btn.sm { height: 26px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
+.icon {
+  width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--muted);
+}
+.icon:hover { background: var(--hover); color: var(--text); }
+.icon.del:hover { color: var(--red); }
+input[type=text], input[type=number], input:not([type]), select, textarea {
+  background: var(--input); border: 1px solid var(--line); border-radius: 9px;
+  height: 32px; padding: 0 10px; outline: none; min-width: 0;
+}
+textarea { height: auto; padding: 8px 10px; resize: vertical; line-height: 1.6; }
+input:focus, select:focus, textarea:focus { border-color: var(--blue); }
+select { padding-right: 6px; }
+
+/* 开关 */
+.sw { position: relative; width: 40px; height: 24px; flex: none; }
+.sw input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; z-index: 1; }
+.sw i { position: absolute; inset: 0; border-radius: 12px; background: var(--card-2); border: 1px solid var(--line); transition: background .15s; }
+.sw i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+.sw input:checked + i { background: var(--green); border-color: var(--green); }
+.sw input:checked + i::after { transform: translateX(16px); }
+.sw.sm { width: 34px; height: 20px; }
+.sw.sm i::after { width: 14px; height: 14px; }
+.sw.sm input:checked + i::after { transform: translateX(14px); }
+
+/* ---------- 记录 ---------- */
+.toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.toolbar .search { flex: 1; position: relative; }
+.toolbar .search input { width: 100%; padding-left: 32px; }
+.toolbar .search svg { position: absolute; left: 10px; top: 9px; color: var(--muted); }
+.stats {
+  display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 10px 14px; border-radius: 12px;
+  background: var(--card); border: 1px solid var(--line); margin-bottom: 12px; font-size: 12.5px; color: var(--muted);
+}
+.stats b { color: var(--text); font-size: 15px; font-variant-numeric: tabular-nums; margin-right: 2px; }
+.stats .fx b { color: var(--yellow); }
+#recPage { display: none; flex-direction: column; height: 100%; }
+#recPage.on { display: flex; }
+.list { flex: 1; min-height: 120px; }
+.divider { display: flex; align-items: center; gap: 10px; color: var(--faint); font-size: 11.5px; margin: 14px 2px 8px; }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.divider:first-child { margin-top: 2px; }
+.rec {
+  padding: 10px 12px 8px 14px; border-radius: 12px; background: var(--card);
+  border: 1px solid var(--line); margin-bottom: 6px; position: relative;
+}
+.rec.new { animation: pop .3s cubic-bezier(.2,.8,.2,1); }
+@keyframes pop { from { opacity: 0; transform: translateY(8px); } }
+.rec.flash { animation: flash 1.4s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, var(--yellow) 18%, var(--card)); } }
+.rec .txt { font-size: 14.5px; line-height: 1.65; user-select: text; white-space: pre-wrap; word-break: break-word; outline: none; }
+.rec .txt[contenteditable="plaintext-only"] { background: var(--input); border-radius: 6px; padding: 2px 6px; margin: -2px -6px; box-shadow: 0 0 0 1px var(--blue); }
+.rec .meta { display: flex; align-items: center; gap: 6px; margin-top: 4px; min-height: 26px; }
+.tag { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 6px; background: var(--card-2); color: var(--muted); }
+.tag.phone { color: var(--green); }
+.tag.pc { color: var(--blue); }
+.tag.fixed { color: var(--yellow); cursor: pointer; display: inline-flex; align-items: center; gap: 3px; }
+.tag.fixed:hover { background: var(--hover); }
+.rec .time { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.rec .acts { margin-left: auto; display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+.rec:hover .acts, .rec .acts.keep { opacity: 1; }
+.rec .orig { display: none; margin-top: 6px; padding: 8px 10px; border-radius: 8px; background: var(--card-2); font-size: 12.5px; line-height: 1.7; user-select: text; }
+.rec.open .orig { display: block; }
+.orig del { color: var(--red); text-decoration: line-through; background: color-mix(in srgb, var(--red) 12%, transparent); border-radius: 3px; }
+.orig ins { color: var(--green); text-decoration: none; background: color-mix(in srgb, var(--green) 14%, transparent); border-radius: 3px; }
+.orig .k { color: var(--muted); margin-right: 6px; }
+.live {
+  display: none; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 12px;
+  border: 1px dashed color-mix(in srgb, var(--blue) 50%, var(--line)); color: var(--muted); margin: 6px 0;
+}
+.live.on { display: flex; }
+.live .dot { background: var(--blue); animation: blink 1s infinite; }
+.live span:last-child { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.empty { text-align: center; color: var(--muted); padding: 48px 10px; line-height: 2; }
+.empty .art { width: 64px; height: 64px; border-radius: 20px; display: grid; place-items: center; margin: 0 auto 14px; background: var(--card); border: 1px solid var(--line); color: var(--blue); }
+.empty h3 { color: var(--text); font-size: 15px; font-weight: 600; }
+kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); background: var(--card-2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 1px 7px; margin: 0 2px; }
+.foot { display: flex; gap: 8px; padding-top: 12px; margin-top: 4px; border-top: 1px solid var(--line); position: sticky; bottom: -24px; background: var(--bg); padding-bottom: 4px; }
+
+/* ---------- 连接 ---------- */
+.connect { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+.qr { width: 196px; height: 196px; border-radius: 14px; background: var(--qr-bg); padding: 8px; flex: none; display: grid; place-items: center; }
+.qr svg { width: 100%; height: 100%; shape-rendering: crispEdges; }
+.qr .tip { color: #333; font-size: 12px; text-align: center; padding: 10px; }
+.kv { flex: 1; min-width: 220px; }
+.kv .r { display: flex; padding: 7px 0; border-bottom: 1px solid var(--line); gap: 10px; }
+.kv .r span:first-child { width: 64px; color: var(--muted); flex: none; }
+.kv .r span:last-child { user-select: text; font-variant-numeric: tabular-nums; word-break: break-all; }
+.code { font-size: 20px; font-weight: 700; letter-spacing: 3px; }
+.phone-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.phone-row:first-child { border-top: 0; }
+.note { font-size: 12px; color: var(--muted); line-height: 1.7; margin-top: 8px; }
+
+/* ---------- 纠错 ---------- */
+.result { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--card-2); line-height: 1.8; user-select: text; min-height: 40px; }
+.result .msg { color: var(--muted); font-size: 12px; }
+.result ins { color: var(--green); text-decoration: none; background: color-mix(in srgb, var(--green) 14%, transparent); border-radius: 3px; padding: 0 1px; }
+.status-ok { color: var(--green); } .status-bad { color: var(--red); } .status-wait { color: var(--yellow); }
+
+/* ---------- 词库 / 短语 / 软件 表格 ---------- */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 4px 0 10px; border-radius: 8px; background: var(--card-2); border: 1px solid var(--line); }
+.chip span { cursor: text; }
+.chip button { width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; color: var(--muted); }
+.chip button:hover { color: var(--red); background: var(--hover); }
+.chip input { height: 22px; width: 120px; padding: 0 6px; border-radius: 5px; }
+.tbl { width: 100%; border-collapse: collapse; }
+.tbl th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.tbl td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.tbl tr:last-child td { border-bottom: 0; }
+.tbl td.arrow { color: var(--faint); width: 20px; text-align: center; }
+.tbl input { width: 100%; height: 28px; }
+.tbl .exe { color: var(--muted); font-family: Consolas, monospace; font-size: 12px; }
+.tbl tr.user td:first-child { color: var(--blue); }
+.addrow { display: flex; gap: 8px; margin-top: 10px; }
+.addrow input { flex: 1; }
+.cmds { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 6px; }
+.cmd { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 9px; background: var(--card-2); }
+.cmd b { font-weight: 600; }
+.cmd .muted { font-size: 12px; }
+.cmd.off b { color: var(--faint); text-decoration: line-through; }
+.hotkey { min-width: 150px; justify-content: center; font-weight: 650; }
+.hotkey.capturing { border-color: var(--blue); color: var(--blue); animation: blink 1.2s infinite; }
+
+/* 提示条、确认框 */
 .toast {
-  position: fixed; left: 50%; bottom: 190px; transform: translate(-50%, 10px);
-  background: rgba(22, 24, 29, .92); color: #fff; font-size: 13px;
-  padding: 8px 16px; border-radius: 999px; opacity: 0; pointer-events: none;
-  transition: opacity .2s, transform .2s; white-space: nowrap; max-width: 90vw;
-  overflow: hidden; text-overflow: ellipsis;
+  position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 10px);
+  background: rgba(30, 30, 36, .96); color: #fff; font-size: 13px; border: 1px solid rgba(255,255,255,.08);
+  padding: 9px 16px; border-radius: 999px; opacity: 0; pointer-events: none; z-index: 20;
+  transition: opacity .2s, transform .2s; white-space: nowrap; max-width: 90vw; overflow: hidden; text-overflow: ellipsis;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+.mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; place-items: center; z-index: 30; }
+.mask.on { display: grid; }
+.dialog { width: min(360px, 90vw); background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
+.dialog p { line-height: 1.7; margin-bottom: 16px; white-space: pre-line; }
+.dialog .row { justify-content: flex-end; }
+
+/* 窗口窄了：导航只留图标 */
+@media (max-width: 680px) {
+  nav { width: 52px; padding: 10px 6px; }
+  nav button { justify-content: center; padding: 0; }
+  nav button span, nav .ver { display: none; }
+  main { padding: 14px 12px 20px; }
+  .pill .lbl { display: none; }
+}
+@media (max-width: 520px) {
+  #pAi { display: none; }
+  .rec .acts { opacity: 1; }
+}
 </style>
 </head>
 <body data-state="loading">
 
-<header>
-  <div>
-    <div class="title">语音转文字</div>
-    <div class="sub"><span class="dot"></span><span id="status">正在加载模型…</span></div>
+<!-- 顶部：手机、字会打到哪儿、AI 纠错、电脑麦克风 -->
+<header class="top">
+  <div class="pill" id="pPhone" title="手机连接">
+    <span class="dot" id="phoneDot"></span><span class="val" id="phoneName">手机没连</span>
   </div>
-  <div class="grow"></div>
-  <button class="icon-btn" id="phoneBtn" title="手机语音输入">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg>
-  </button>
-  <button class="icon-btn" id="pin" title="窗口置顶">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 3h6l-1 6 4 4v2H6v-2l4-4-1-6z"/></svg>
-  </button>
+  <div class="pill" id="pTarget" title="手机说的话会打到这个窗口的光标处">
+    <span class="lbl">字会打到：</span><span class="val" id="targetName">…</span><span class="badge" id="targetStyle"></span>
+  </div>
+  <div class="pill" id="pAi" title="AI 纠错">
+    <span class="dot" id="aiDot"></span><span class="lbl">AI 纠错</span><span class="val" id="aiText">检查中</span>
+  </div>
+  <div class="pill mic-pill" title="电脑麦克风">
+    <span class="dot" id="micDot"></span><span class="val" id="micText">正在加载模型…</span>
+    <button class="rec-btn" id="recBtn" title="开始 / 停止用电脑麦克风说话">
+      <svg class="i-mic" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg>
+      <svg class="i-stop" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="3"/></svg>
+      <svg class="i-spin" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg>
+    </button>
+  </div>
 </header>
 
-<div class="phone-panel" id="phonePanel">
-  <div class="qr" id="phoneQr"></div>
-  <div class="qr-title" id="phoneState">用 iPhone 相机扫码，自动连接</div>
-  <div class="tip">手机和电脑要连同一个 WiFi。连上后，手机说话，字会实时打进电脑光标所在的输入框。</div>
-  <div class="tip small" id="phoneIp"></div>
-  <button class="link-btn" id="newCode" title="旧二维码作废；已连着的手机不受影响">换配对码</button>
-  <div class="fix">
-    <label class="fix-row"><input type="checkbox" id="fixOn"> <b>AI 纠错</b><span class="grow"></span><span class="fix-status" id="fixStatus">检查中…</span></label>
-    <div class="fix-tip">手机说话时由这台电脑识别，每句说完交给本机 Ollama 改错别字，改好后自动替换。</div>
-    <label class="fix-label">常用词（每行一个，AI 不会改它们，听着像的会改成它们）</label>
-    <textarea id="fixWords" rows="3" placeholder="例如：&#10;挖机&#10;BK7258&#10;Claude"></textarea>
-    <label class="fix-label">模型 <input id="fixModel" placeholder="qwen3.5:latest"></label>
-  </div>
+<div class="body">
+  <nav id="nav">
+    <button data-p="log" class="on" title="记录"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>记录</span></button>
+    <button data-p="conn" title="连接"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg><span>连接</span></button>
+    <button data-p="fix" title="纠错"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.6L18.5 9l-4.7 1.4L12 15l-1.8-4.6L5.5 9l4.7-1.4z"/><path d="M18 15l.9 2.1L21 18l-2.1.9L18 21l-.9-2.1L15 18l2.1-.9z"/></svg><span>纠错</span></button>
+    <button data-p="words" title="词库"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5V5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M8 7h7M8 11h5"/></svg><span>词库</span></button>
+    <button data-p="cmd" title="命令"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7l5 5-5 5"/><path d="M12 18h7"/></svg><span>命令</span></button>
+    <button data-p="apps" title="软件"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg><span>软件</span></button>
+    <button data-p="gen" title="通用"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>通用</span></button>
+    <div class="ver" id="hkHint">小键盘 . 开始/停止</div>
+  </nav>
+
+  <main id="main">
+    <!-- 记录 -->
+    <section class="page on" id="p-log">
+      <div class="toolbar">
+        <div class="search">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="q" placeholder="搜索说过的话">
+        </div>
+        <select id="day"><option value="">全部日期</option></select>
+      </div>
+      <div class="stats" id="stats"></div>
+      <div class="list" id="list"></div>
+      <div class="live" id="live"><span class="dot"></span><span class="muted">手机正在说</span><span id="liveText"></span></div>
+      <div class="foot">
+        <button class="btn" id="copyAll"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>复制全部</button>
+        <button class="btn" id="exportBtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>导出</button>
+        <span class="grow"></span>
+        <button class="btn danger" id="clearBtn"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/></svg>清空</button>
+      </div>
+    </section>
+
+    <!-- 连接 -->
+    <section class="page" id="p-conn">
+      <h1>连接手机</h1>
+      <div class="sub">手机和电脑连同一个 WiFi，用 iPhone 相机或 App 里的扫码扫一下，就自动连上。</div>
+      <div class="card">
+        <div class="connect">
+          <div class="qr" id="qr"></div>
+          <div class="kv">
+            <div class="r"><span>状态</span><span id="connState">等手机来连</span></div>
+            <div class="r"><span>电脑名</span><span id="hostName"></span></div>
+            <div class="r"><span>IP</span><span id="ipList"></span></div>
+            <div class="r"><span>端口</span><span id="port"></span></div>
+            <div class="r"><span>配对码</span><span class="code" id="code"></span></div>
+            <div class="row" style="margin-top:12px"><button class="btn" id="newCode">换配对码</button><span class="muted" style="font-size:12px">旧二维码马上作废</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>连过的手机</h2>
+        <div id="phoneList"></div>
+        <div class="note">想让某部手机不能再连：点上面的“换配对码”。正连着的手机不会断，但它下次重连就要重新扫码，别的手机也一样。</div>
+      </div>
+    </section>
+
+    <!-- 纠错 -->
+    <section class="page" id="p-fix">
+      <h1>AI 纠错</h1>
+      <div class="sub">手机只收音、由这台电脑识别时，每句说完交给本机 Ollama 里的大模型改同音错字，改好后自动替换电脑上已经打出的字。全程不联网。</div>
+      <div class="card">
+        <div class="set">
+          <div class="t"><b>AI 纠错</b><span id="fixStatus">检查中…</span></div>
+          <label class="sw"><input type="checkbox" id="fixOn"><i></i></label>
+        </div>
+        <div class="set">
+          <div class="t"><b>用哪个模型</b><span>列表来自 Ollama 里已经装好的模型。小一点的模型更快，大一点的更准。</span></div>
+          <select id="fixModel" style="width:200px"></select>
+          <button class="icon" id="modelsRefresh" title="重新读取模型列表"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>试一试 <span class="muted">输入一句带错字的话，看看 AI 怎么改</span></h2>
+        <textarea id="testIn" rows="2" style="width:100%" placeholder="例如：明天再会议室开会，讨论第二机度计划"></textarea>
+        <div class="row" style="margin-top:8px"><button class="btn primary" id="testBtn">纠错</button><span class="muted" id="testMsg" style="font-size:12px"></span></div>
+        <div class="result hidden" id="testOut"></div>
+      </div>
+    </section>
+
+    <!-- 词库 -->
+    <section class="page" id="p-words">
+      <h1>词库</h1>
+      <div class="sub">改了马上生效。常用词交给 AI 纠错参考；替换是不经过 AI、直接换掉的。</div>
+      <div class="card">
+        <h2>常用词 <span class="muted">人名、产品名、专业词。AI 不会改它们，听着像的会改成它们。点一下可以改</span></h2>
+        <div class="chips" id="words"></div>
+        <div class="addrow"><input id="wordIn" placeholder="加一个词，回车添加（可以用逗号一次加好几个）"><button class="btn" id="wordAdd">添加</button></div>
+      </div>
+      <div class="card">
+        <h2>自动替换 <span class="muted">你在手机上改过同一处两次，就会学到这里；以后识别出左边就直接换成右边</span></h2>
+        <table class="tbl"><thead><tr><th>识别成</th><th></th><th>换成</th><th style="width:90px">学到</th><th style="width:64px"></th></tr></thead><tbody id="reps"></tbody></table>
+        <div class="addrow"><input id="repA" placeholder="识别成（错的）"><input id="repB" placeholder="换成（对的）"><button class="btn" id="repAdd">添加</button></div>
+      </div>
+    </section>
+
+    <!-- 命令 -->
+    <section class="page" id="p-cmd">
+      <h1>语音命令</h1>
+      <div class="sub">整句只说这几个字才算命令（前面可以带“按一下”“点一下”）。关掉的命令会被当成普通文字打出去。</div>
+      <div class="card">
+        <h2>自带命令</h2>
+        <div class="cmds" id="cmds"></div>
+      </div>
+      <div class="card">
+        <h2>我的短语 <span class="muted">整句说左边的话，就打出右边的字，比如说“发我邮箱”打出邮箱地址</span></h2>
+        <table class="tbl"><thead><tr><th>说什么</th><th></th><th>打出什么</th><th style="width:40px"></th></tr></thead><tbody id="phrases"></tbody></table>
+        <div class="addrow"><input id="phA" placeholder="说什么，例如：发我邮箱"><input id="phB" placeholder="打出什么，例如：me@example.com"><button class="btn" id="phAdd">添加</button></div>
+      </div>
+    </section>
+
+    <!-- 软件 -->
+    <section class="page" id="p-apps">
+      <h1>按软件调整</h1>
+      <div class="sub">聊天软件句尾不加句号，写代码用英文标点，写文档停顿久了自动另起一段。</div>
+      <div class="card">
+        <div class="set">
+          <div class="t"><b>按软件自动调整标点</b><span>关掉的话所有软件都照原样打字</span></div>
+          <label class="sw"><input type="checkbox" id="autoStyle"><i></i></label>
+        </div>
+        <div class="set">
+          <div class="t"><b>写文档时自动分段</b><span>“文档”风格的软件里，停顿超过这么多秒，下一句另起一段。填 0 = 不分段</span></div>
+          <input type="number" id="paraGap" min="0" max="120" step="1" style="width:76px"><span class="muted">秒</span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>现在的软件</h2>
+        <div class="row" style="flex-wrap:wrap">
+          <span id="curApp" style="font-weight:600">…</span><span class="badge" id="curStyle"></span>
+          <span class="grow"></span>
+          <span class="muted" style="font-size:12px">定为</span>
+          <button class="btn sm" data-style="chat">聊天</button><button class="btn sm" data-style="code">代码</button>
+          <button class="btn sm" data-style="doc">文档</button><button class="btn sm" data-style="normal">正常</button>
+        </div>
+        <div class="note">先点一下要设置的软件窗口，再回到这里点按钮。</div>
+      </div>
+      <div class="card">
+        <h2>规则 <span class="grow"></span><input id="appQ" placeholder="找软件" style="width:150px;height:28px"></h2>
+        <table class="tbl"><thead><tr><th>软件</th><th>进程名</th><th>默认</th><th style="width:130px">我的设置</th></tr></thead><tbody id="apps"></tbody></table>
+      </div>
+    </section>
+
+    <!-- 通用 -->
+    <section class="page" id="p-gen">
+      <h1>通用</h1>
+      <div class="sub">&nbsp;</div>
+      <div class="card">
+        <div class="set">
+          <div class="t"><b>开机自动启动</b><span>开机后直接缩在右下角托盘里，不弹窗口</span></div>
+          <label class="sw"><input type="checkbox" id="autostart"><i></i></label>
+        </div>
+        <div class="set">
+          <div class="t"><b>关闭窗口时缩到托盘</b><span>点 × 不退出，手机照样能打字。要退出请在托盘图标上右键 → 退出</span></div>
+          <label class="sw"><input type="checkbox" id="closeTray"><i></i></label>
+        </div>
+        <div class="set">
+          <div class="t"><b>说话时显示悬浮条</b><span>屏幕下方显示字会打到哪儿和正在说的话，不会抢走输入框的光标</span></div>
+          <button class="btn sm" id="ovTest">试一下</button>
+          <label class="sw"><input type="checkbox" id="overlay"><i></i></label>
+        </div>
+        <div class="set">
+          <div class="t"><b>窗口置顶</b><span>这个窗口总在其他窗口上面</span></div>
+          <label class="sw"><input type="checkbox" id="onTop"><i></i></label>
+        </div>
+      </div>
+      <div class="card">
+        <div class="set">
+          <div class="t"><b>电脑麦克风快捷键</b><span id="hkTip">在任何窗口按一下开始用电脑麦克风说话，再按一下停止。点右边的按钮，再按下新的键（可以加 Ctrl / Alt / Shift）</span></div>
+          <button class="btn hotkey" id="hkBtn">小键盘 .</button>
+          <button class="btn sm" id="hkReset" title="恢复成小键盘 .">恢复默认</button>
+        </div>
+      </div>
+    </section>
+  </main>
 </div>
 
-<main id="list">
-  <div class="empty" id="empty">
-    <div class="art">
-      <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/><path d="M8.5 21h7"/></svg>
-    </div>
-    <h2>说话，文字就出现在这里</h2>
-    <p>按 <kbd>小键盘 .</kbd> 或点下面的按钮开始<br>每说完一句停顿一下，就会生成一行</p>
-  </div>
-</main>
-
-<footer>
-  <div class="live">
-    <div class="bars" id="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-    <span class="timer" id="timer">00:00</span>
-    <span id="liveText"></span>
-  </div>
-  <div class="row">
-    <button class="ghost" id="clear">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/></svg>
-      清空
-    </button>
-    <div class="mic-wrap">
-      <div class="ring" id="ring"></div>
-      <button class="mic" id="mic" title="开始 / 停止">
-        <svg class="i-mic" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg>
-        <svg class="i-stop" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2.5"/></svg>
-        <svg class="i-spin" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg>
-      </button>
-    </div>
-    <button class="ghost" id="copyAll">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
-      复制全部
-    </button>
-  </div>
-  <div class="hint" id="hint">按 <kbd>小键盘 .</kbd> 开始 / 停止，在任何窗口都能用</div>
-</footer>
-
 <div class="toast" id="toast"></div>
+<div class="mask" id="mask"><div class="dialog"><p id="dlgText"></p><div class="row"><button class="btn" id="dlgNo">取消</button><button class="btn primary" id="dlgYes">确定</button></div></div></div>
 
 <script>
 const $ = id => document.getElementById(id);
-const COPY_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
-const OK_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const api = () => window.pywebview && window.pywebview.api;
-let startedAt = 0, timerId = 0, toastId = 0;
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const S = {                       // 界面上的全部状态
+  cfg: {}, boot: null, items: [], q: '', day: '', today: '', open: new Set(),
+  linked: false, phone: '', paused: false, llm: '', target: {},
+};
+let toastId = 0, statsTimer = 0, liveTimer = 0;
 
+// ---------- 小工具 ----------
+function toast(msg, ms) {
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(toastId); toastId = setTimeout(() => t.classList.remove('show'), ms || 1800);
+}
+function ask(text, yes) {         // 自己画的确认框（和深色界面一个风格）
+  return new Promise(ok => {
+    $('dlgText').textContent = text; $('dlgYes').textContent = yes || '确定';
+    $('mask').classList.add('on');
+    const done = v => { $('mask').classList.remove('on'); ok(v); };
+    $('dlgYes').onclick = () => done(true); $('dlgNo').onclick = () => done(false);
+    $('mask').onclick = e => { if (e.target === $('mask')) done(false); };
+  });
+}
+const pad = n => String(n).padStart(2, '0');
+const dayOf = t => { const d = new Date(t * 1000); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+const hm = t => { const d = new Date(t * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+function dayLabel(day) {
+  const today = dayOf(Date.now() / 1000), y = dayOf(Date.now() / 1000 - 86400);
+  if (day === today) return '今天';
+  if (day === y) return '昨天';
+  const [Y, M, D] = day.split('-').map(Number);
+  return (Y === new Date().getFullYear() ? '' : Y + '年') + M + '月' + D + '日';
+}
+function ago(t) {
+  const s = Date.now() / 1000 - t;
+  if (s < 60) return '刚刚';
+  if (s < 3600) return Math.floor(s / 60) + ' 分钟前';
+  const d = dayOf(t);
+  return (d === dayOf(Date.now() / 1000) ? '今天 ' : dayLabel(d) + ' ') + hm(t);
+}
+function diffHtml(a, b, side) {   // 只标出改动的中间那段：side='old' 标删掉的，'new' 标加上的
+  let i = 0; while (i < a.length && i < b.length && a[i] === b[i]) i++;
+  let j = 0; while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++;
+  const s = side === 'old' ? a : b, mid = s.slice(i, s.length - j), tag = side === 'old' ? 'del' : 'ins';
+  return esc(s.slice(0, i)) + (mid ? '<' + tag + '>' + esc(mid) + '</' + tag + '>' : '') + esc(s.slice(s.length - j));
+}
+function setCfg(d, msg) {
+  Object.assign(S.cfg, d);
+  if (!api()) return Promise.resolve({ ok: true });
+  return api().set_cfg(d).then(r => { if (r && !r.ok) toast(r.msg, 3500); else if (msg) toast(msg); return r; });
+}
+const ICON = {
+  copy: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+  edit: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+  del: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/></svg>',
+  x: '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  ok: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  caret: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>',
+};
+
+// ---------- 导航 ----------
+function go(p) {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.p === p));
+  document.querySelectorAll('.page').forEach(s => s.classList.toggle('on', s.id === 'p-' + p));
+  if (p === 'conn' && api()) api().phones().then(app.phones);
+  if (p === 'fix') loadModels();
+  if (p === 'log') $('main').scrollTop = $('main').scrollHeight;
+}
+document.querySelectorAll('nav button').forEach(b => b.onclick = () => go(b.dataset.p));
+
+// ---------- 顶部状态 ----------
+function drawPhone() {
+  const dot = $('phoneDot');
+  dot.className = 'dot ' + (S.paused ? 'yellow' : S.linked ? 'green' : '');
+  $('phoneName').textContent = S.paused ? '暂停接收' + (S.linked ? ' · ' + S.phone : '') : S.linked ? S.phone : '手机没连';
+  $('connState').innerHTML = S.linked ? '<span class="status-ok">● 已连接 · ' + esc(S.phone) + '</span>' : '等手机来连';
+}
+function drawTarget() {
+  const t = S.target || {};
+  const name = (t.app || '…') + (t.title ? ' · ' + t.title : '');
+  $('targetName').textContent = name; $('targetName').title = name;
+  const st = $('targetStyle'); st.textContent = t.style_name || ''; st.className = 'badge ' + (t.style || '');
+  st.classList.toggle('hidden', !t.style_name || t.style === 'normal');
+  $('curApp').textContent = t.exe ? (t.app || t.exe) + '（' + t.exe + '）' : '还没检测到';
+  $('curStyle').textContent = t.style_name || ''; $('curStyle').className = 'badge ' + (t.style || '');
+}
+function drawLlm(s) {
+  S.llm = s || '';
+  const ok = S.llm.startsWith('就绪'), off = S.llm === '已关闭', wait = /检查|加载|未检查/.test(S.llm);
+  $('aiDot').className = 'dot ' + (ok ? 'green' : off ? '' : wait ? 'yellow' : 'red');
+  $('aiText').textContent = ok ? '就绪' : off ? '已关闭' : wait ? '准备中' : '不可用';
+  $('pAi').title = 'AI 纠错：' + S.llm;
+  $('fixStatus').textContent = S.llm;
+  $('fixStatus').className = ok ? 'status-ok' : off ? '' : wait ? 'status-wait' : 'status-bad';
+}
+
+// ---------- 记录 ----------
+function drawStats(st) {
+  if (!st) return;
+  const t = st.today;
+  $('stats').innerHTML = '<span>今天</span><span><b>' + t.chars + '</b>字</span><span><b>' + t.lines + '</b>句</span>' +
+    '<span class="fx">AI 纠正 <b>' + t.fixed + '</b>处</span><span>相当于打字 <b>' + t.saved_min + '</b>分钟</span>' +
+    '<span class="grow"></span><span>一共 ' + st.all.lines + ' 句</span>';
+}
+function drawDays(days) {
+  const sel = $('day'), cur = S.day;
+  sel.innerHTML = '<option value="">全部日期</option>' +
+    days.map(d => '<option value="' + d.day + '">' + dayLabel(d.day) + '（' + d.count + ' 句）</option>').join('');
+  sel.value = days.some(d => d.day === cur) ? cur : '';
+}
+function recEl(r) {
+  const el = document.createElement('div');
+  el.className = 'rec'; el.dataset.id = r.id;
+  if (S.open.has(r.id)) el.classList.add('open');
+  el.innerHTML =
+    '<div class="txt">' + esc(r.text) + '</div>' +
+    '<div class="meta"><span class="tag ' + r.src + '">' + (r.src === 'pc' ? '电脑' : '手机') + '</span>' +
+    (r.orig ? '<span class="tag fixed" title="点开看改了什么">已纠正 ' + ICON.caret + '</span>' : '') +
+    '<span class="time">' + hm(r.t) + '</span>' +
+    '<span class="acts"><button class="icon" data-a="copy" title="复制">' + ICON.copy + '</button>' +
+    '<button class="icon" data-a="edit" title="修改">' + ICON.edit + '</button>' +
+    '<button class="icon del" data-a="del" title="删除">' + ICON.del + '</button></span></div>' +
+    (r.orig ? '<div class="orig"><div><span class="k">原来</span>' + diffHtml(r.orig, r.text, 'old') +
+      '</div><div><span class="k">改成</span>' + diffHtml(r.orig, r.text, 'new') + '</div></div>' : '');
+  return el;
+}
+function divider(t, prev) {
+  const d = document.createElement('div'); d.className = 'divider';
+  d.textContent = (!prev || dayOf(prev) !== dayOf(t) ? dayLabel(dayOf(t)) + ' ' : '') + hm(t);
+  return d;
+}
+function drawList() {
+  const list = $('list'); list.innerHTML = '';
+  if (!S.items.length) {
+    const hk = (S.cfg.hotkey && S.cfg.hotkey.label) || '小键盘 .';
+    list.innerHTML = S.q || S.day
+      ? '<div class="empty"><h3>没找到</h3>换个关键字或日期试试</div>'
+      : '<div class="empty"><div class="art"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><path d="M12 17.5V21"/></svg></div>' +
+        '<h3>说过的话都会记在这里</h3>手机连上后说话，字会打到电脑光标所在的输入框<br>也可以按 <kbd>' + esc(hk) + '</kbd> 用电脑麦克风说</div>';
+    return;
+  }
+  let prev = null;
+  for (const r of S.items) {
+    if (!prev || r.t - prev > 300) list.append(divider(r.t, prev));   // 隔了 5 分钟以上加个时间分隔
+    list.append(recEl(r)); prev = r.t;
+  }
+}
+async function loadHistory(keepScroll) {
+  if (!api()) return;
+  const h = await api().history(S.q, S.day || null);
+  S.items = h.items; drawList(); drawStats(h.stats); drawDays(h.days);
+  if (!keepScroll) $('main').scrollTop = $('main').scrollHeight;
+}
+function matches(r) {
+  return (!S.day || dayOf(r.t) === S.day) && (!S.q || r.text.toLowerCase().includes(S.q.toLowerCase()));
+}
+function refreshStatsSoon() {     // 新句子来了：过一会儿刷新统计和日期（不重画列表）
+  clearTimeout(statsTimer);
+  statsTimer = setTimeout(async () => {
+    if (!api()) return;
+    const h = await api().history('', dayOf(Date.now() / 1000));
+    drawStats(h.stats); drawDays(h.days);
+  }, 600);
+}
+$('list').onclick = async e => {
+  const el = e.target.closest('.rec'); if (!el) return;
+  const id = Number(el.dataset.id), r = S.items.find(x => x.id === id); if (!r) return;
+  if (e.target.closest('.tag.fixed')) {
+    el.classList.toggle('open'); el.classList.contains('open') ? S.open.add(id) : S.open.delete(id); return;
+  }
+  const b = e.target.closest('button[data-a]'); if (!b) return;
+  const a = b.dataset.a, txt = el.querySelector('.txt');
+  if (a === 'copy') {
+    api() && api().copy(r.text); b.innerHTML = ICON.ok; setTimeout(() => b.innerHTML = ICON.copy, 1200); toast('已复制');
+  } else if (a === 'edit') {
+    txt.contentEditable = 'plaintext-only'; txt.focus();
+    document.getSelection().selectAllChildren(txt); document.getSelection().collapseToEnd();
+    const finish = save => {
+      txt.contentEditable = 'false'; txt.onkeydown = txt.onblur = null;
+      const v = txt.innerText.trim();
+      if (save && v && v !== r.text) { r.text = v; api() && api().history_edit(id, v); toast('已修改'); refreshStatsSoon(); }
+      txt.textContent = r.text;
+    };
+    txt.onkeydown = ev => {
+      if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); finish(true); }
+      if (ev.key === 'Escape') finish(false);
+    };
+    txt.onblur = () => finish(true);
+  } else if (a === 'del') {
+    S.items = S.items.filter(x => x.id !== id);
+    api() && await api().history_delete(id);
+    drawList(); refreshStatsSoon(); toast('已删除');
+  }
+};
+let qTimer = 0;
+$('q').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.q = $('q').value.trim(); loadHistory(); }, 250); };
+$('day').onchange = () => { S.day = $('day').value; loadHistory(); };
+$('copyAll').onclick = async () => {
+  if (!api()) return;
+  const n = await api().copy_all(S.q, S.day || null);
+  toast(n ? '已复制 ' + n + ' 句' : '还没有记录');
+};
+$('exportBtn').onclick = async () => {
+  if (!api()) return;
+  const p = await api().export(S.q, S.day || null);
+  if (p) toast('已导出到 ' + p, 3500);
+};
+$('clearBtn').onclick = async () => {
+  const which = S.day ? dayLabel(S.day) + '的' : '全部';
+  if (!await ask('清空' + which + '记录？\n清掉就找不回来了。', '清空')) return;
+  api() && await api().history_clear(S.day || null);
+  S.open.clear(); loadHistory(); toast('已清空');
+};
+
+// ---------- 连接 ----------
+function drawInfo(d) {
+  $('qr').innerHTML = d.qr || '<div class="tip">二维码没生成出来：请先运行 pip install segno，再重新打包</div>';
+  $('hostName').textContent = d.host || '';
+  $('ipList').textContent = d.ips && d.ips.length ? d.ips.join('，') : '电脑没有连上网络';
+  $('port').textContent = d.port; $('code').textContent = d.code;
+}
+$('newCode').onclick = async () => {
+  if (!await ask('换一个新的配对码？\n旧二维码马上作废，所有手机下次重连都要重新扫码。', '换配对码')) return;
+  api() && api().new_code(); toast('已换新配对码，二维码已更新');
+};
+
+// ---------- 纠错 ----------
+async function loadModels() {
+  if (!api()) return;
+  const names = await api().models(), cur = S.cfg.model || '';
+  const sel = $('fixModel');
+  const all = names.includes(cur) || !cur ? names : [cur].concat(names);
+  sel.innerHTML = all.length ? all.map(n => '<option>' + esc(n) + '</option>').join('')
+    : '<option value="">没找到模型（Ollama 没开？）</option>';
+  sel.value = cur;
+}
+$('fixOn').onchange = () => { setCfg({ correct: $('fixOn').checked }); drawLlm($('fixOn').checked ? '检查中…' : '已关闭'); };
+$('fixModel').onchange = () => { if ($('fixModel').value) { setCfg({ model: $('fixModel').value }, '已换成 ' + $('fixModel').value); drawLlm('检查中…'); } };
+$('modelsRefresh').onclick = () => loadModels().then(() => toast('已刷新'));
+$('testBtn').onclick = async () => {
+  const text = $('testIn').value.trim();
+  if (!text) return toast('先输入一句话');
+  if (!api()) return;
+  $('testBtn').disabled = true; $('testMsg').textContent = '正在问 AI…（模型没加载的话第一次要等十几秒）';
+  try {
+    const r = await api().test_correct(text);
+    $('testOut').classList.remove('hidden');
+    $('testOut').innerHTML = r.ok ? (r.changed ? diffHtml(text, r.text, 'new') : esc(r.text)) : '<span class="msg">' + esc(r.msg) + '</span>';
+    $('testMsg').textContent = r.ok ? r.msg : '';
+  } finally { $('testBtn').disabled = false; }
+};
+$('testIn').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('testBtn').click(); } };
+
+// ---------- 词库 ----------
+function drawWords() {
+  const box = $('words'), words = S.cfg.words || [];
+  box.innerHTML = words.length ? '' : '<span class="muted">还没有。加上你常说的人名、产品名，AI 就不会改错它们。</span>';
+  words.forEach((w, i) => {
+    const c = document.createElement('span'); c.className = 'chip';
+    c.innerHTML = '<span title="点一下修改">' + esc(w) + '</span><button title="删除">' + ICON.x + '</button>';
+    c.querySelector('button').onclick = () => { const ws = words.filter((_, k) => k !== i); setCfg({ words: ws }); drawWords(); };
+    c.querySelector('span').onclick = () => {
+      const inp = document.createElement('input'); inp.value = w; c.firstChild.replaceWith(inp); inp.focus(); inp.select();
+      const done = save => {
+        const v = inp.value.trim(), ws = words.slice();
+        if (save && v && v !== w) { ws[i] = v; setCfg({ words: ws }); }
+        drawWords();
+      };
+      inp.onkeydown = e => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') done(false); };
+      inp.onblur = () => done(true);
+    };
+    box.append(c);
+  });
+}
+$('wordAdd').onclick = () => {
+  const add = $('wordIn').value.split(/[,，、\n]/).map(s => s.trim()).filter(Boolean);
+  if (!add.length) return;
+  const ws = (S.cfg.words || []).filter(w => !add.includes(w)).concat(add);
+  setCfg({ words: ws }, '已添加'); $('wordIn').value = ''; drawWords();
+};
+$('wordIn').onkeydown = e => { if (e.key === 'Enter') $('wordAdd').click(); };
+function drawReps() {
+  const rep = S.cfg.replace || {}, learned = S.cfg.learned || {}, tb = $('reps');
+  const keys = Object.keys(rep);
+  tb.innerHTML = keys.length ? '' : '<tr><td colspan="5" class="muted">还没有。也可以自己在下面加。</td></tr>';
+  keys.forEach(a => {
+    const tr = document.createElement('tr'), n = learned[a + '|' + rep[a]];
+    tr.innerHTML = '<td><input value="' + esc(a) + '"></td><td class="arrow">→</td><td><input value="' + esc(rep[a]) + '"></td>' +
+      '<td class="muted">' + (n ? n + ' 次' : '手动加的') + '</td><td><button class="icon del" title="删除">' + ICON.del + '</button></td>';
+    const [ia, ib] = tr.querySelectorAll('input');
+    const save = () => {
+      const na = ia.value.trim(), nb = ib.value.trim();
+      if (!na || !nb || (na === a && nb === rep[a])) { ia.value = a; ib.value = rep[a]; return; }
+      const r2 = {}; for (const k of Object.keys(rep)) { if (k === a) r2[na] = nb; else r2[k] = rep[k]; }
+      setCfg({ replace: r2 }, '已保存'); drawReps();
+    };
+    ia.onchange = save; ib.onchange = save;
+    tr.querySelector('button').onclick = () => {
+      const r2 = Object.assign({}, rep); delete r2[a];
+      const l2 = Object.assign({}, learned); delete l2[a + '|' + rep[a]];   // 次数也清掉，免得改一次又学回来
+      setCfg({ replace: r2, learned: l2 }); drawReps();
+    };
+    tb.append(tr);
+  });
+}
+$('repAdd').onclick = () => {
+  const a = $('repA').value.trim(), b = $('repB').value.trim();
+  if (!a || !b) return toast('两边都要填');
+  if (b.includes(a)) return toast('右边包含左边的话会越换越长，换个写法');
+  setCfg({ replace: Object.assign({}, S.cfg.replace, { [a]: b }) }, '已添加');
+  $('repA').value = $('repB').value = ''; drawReps();
+};
+$('repB').onkeydown = e => { if (e.key === 'Enter') $('repAdd').click(); };
+
+// ---------- 命令 ----------
+function drawCmds() {
+  const off = new Set(S.cfg.commands_off || []), box = $('cmds');
+  box.innerHTML = '';
+  for (const c of (S.boot && S.boot.commands) || []) {
+    const el = document.createElement('label'); el.className = 'cmd' + (off.has(c.say) ? ' off' : '');
+    el.innerHTML = '<b>' + esc(c.say) + '</b><span class="muted">→ ' + esc(c.label) + '</span><span class="grow"></span>' +
+      '<span class="sw sm"><input type="checkbox"' + (off.has(c.say) ? '' : ' checked') + '><i></i></span>';
+    el.querySelector('input').onchange = e => {
+      const s = new Set(S.cfg.commands_off || []);
+      e.target.checked ? s.delete(c.say) : s.add(c.say);
+      setCfg({ commands_off: [...s] }); el.classList.toggle('off', !e.target.checked);
+    };
+    box.append(el);
+  }
+}
+function drawPhrases() {
+  const ph = S.cfg.phrases || {}, tb = $('phrases'), keys = Object.keys(ph);
+  tb.innerHTML = keys.length ? '' : '<tr><td colspan="4" class="muted">还没有。</td></tr>';
+  keys.forEach(k => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = '<td><input value="' + esc(k) + '"></td><td class="arrow">→</td><td><input value="' + esc(ph[k]) + '"></td>' +
+      '<td><button class="icon del" title="删除">' + ICON.del + '</button></td>';
+    const [ia, ib] = tr.querySelectorAll('input');
+    const save = () => {
+      const na = ia.value.trim(), nb = ib.value;
+      if (!na || !nb.trim()) { ia.value = k; ib.value = ph[k]; return; }
+      const p2 = {}; for (const x of Object.keys(ph)) { if (x === k) p2[na] = nb; else p2[x] = ph[x]; }
+      setCfg({ phrases: p2 }, '已保存'); drawPhrases();
+    };
+    ia.onchange = save; ib.onchange = save;
+    tr.querySelector('button').onclick = () => { const p2 = Object.assign({}, ph); delete p2[k]; setCfg({ phrases: p2 }); drawPhrases(); };
+    tb.append(tr);
+  });
+}
+$('phAdd').onclick = () => {
+  const a = $('phA').value.trim(), b = $('phB').value;
+  if (!a || !b.trim()) return toast('两边都要填');
+  setCfg({ phrases: Object.assign({}, S.cfg.phrases, { [a]: b }) }, '已添加');
+  $('phA').value = $('phB').value = ''; drawPhrases();
+};
+$('phB').onkeydown = e => { if (e.key === 'Enter') $('phAdd').click(); };
+
+// ---------- 软件 ----------
+function drawApps() {
+  const styles = (S.boot && S.boot.styles) || {}, user = S.cfg.app_styles || {}, q = $('appQ').value.trim().toLowerCase();
+  const rows = ((S.boot && S.boot.apps) || []).slice();
+  for (const exe of Object.keys(user)) if (!rows.some(r => r.exe === exe)) rows.unshift({ exe, app: exe, style: 'normal', extra: true });
+  rows.sort((a, b) => (user[b.exe] ? 1 : 0) - (user[a.exe] ? 1 : 0));
+  const opts = cur => '<option value="">跟默认</option>' + Object.entries(styles).map(([k, v]) =>
+    '<option value="' + k + '"' + (cur === k ? ' selected' : '') + '>' + v + '</option>').join('');
+  $('apps').innerHTML = rows.filter(r => !q || r.exe.includes(q) || r.app.toLowerCase().includes(q)).map(r =>
+    '<tr class="' + (user[r.exe] ? 'user' : '') + '"><td>' + esc(r.app) + '</td><td class="exe">' + esc(r.exe) + '</td>' +
+    '<td><span class="badge ' + r.style + '">' + (r.extra ? '—' : styles[r.style]) + '</span></td>' +
+    '<td><select data-exe="' + esc(r.exe) + '" style="width:100%;height:28px">' + opts(user[r.exe] || '') + '</select></td></tr>').join('');
+}
+$('apps').onchange = e => {
+  const exe = e.target.dataset.exe; if (!exe) return;
+  const u = Object.assign({}, S.cfg.app_styles);
+  if (e.target.value) u[exe] = e.target.value; else delete u[exe];
+  setCfg({ app_styles: u }, '已保存'); drawApps();
+};
+$('appQ').oninput = drawApps;
+document.querySelectorAll('[data-style]').forEach(b => b.onclick = async () => {
+  if (!api()) return;
+  const r = await api().add_current_app(b.dataset.style);
+  if (!r) return toast('还没检测到软件：先点一下那个软件的窗口');
+  S.cfg.app_styles = Object.assign({}, S.cfg.app_styles, { [r.exe]: b.dataset.style });
+  drawApps(); toast(r.app + ' 定为' + b.textContent);
+});
+$('autoStyle').onchange = () => setCfg({ auto_style: $('autoStyle').checked });
+$('paraGap').onchange = () => {
+  const v = Math.max(0, Math.min(120, Number($('paraGap').value) || 0)); $('paraGap').value = v;
+  setCfg({ para_gap: v }, v ? '停顿 ' + v + ' 秒另起一段' : '不自动分段');
+};
+
+// ---------- 通用 ----------
+$('autostart').onchange = async () => {
+  if (!api()) return;
+  const on = await api().set_autostart($('autostart').checked);
+  $('autostart').checked = on; toast(on ? '开机会自动启动（缩在托盘里）' : '已关闭开机自启');
+};
+$('closeTray').onchange = () => setCfg({ close_to_tray: $('closeTray').checked });
+$('overlay').onchange = () => setCfg({ overlay: $('overlay').checked });
+$('ovTest').onclick = () => { if (!$('overlay').checked) return toast('先打开悬浮条'); api() && api().preview_overlay(); };
+$('onTop').onchange = () => setCfg({ on_top: $('onTop').checked }, $('onTop').checked ? '窗口已置顶' : '已取消置顶');
+function drawHotkey() {
+  const l = (S.cfg.hotkey && S.cfg.hotkey.label) || '小键盘 .';
+  $('hkBtn').textContent = l; $('hkHint').textContent = l + ' 开始/停止';
+}
+const KEYNAME = { 8: 'Backspace', 9: 'Tab', 13: 'Enter', 19: 'Pause', 20: 'CapsLock', 27: 'Esc', 32: '空格', 33: 'PageUp', 34: 'PageDown', 35: 'End', 36: 'Home', 37: '←', 38: '↑', 39: '→', 40: '↓', 45: 'Insert', 46: 'Delete', 106: '小键盘 *', 107: '小键盘 +', 109: '小键盘 -', 110: '小键盘 .', 111: '小键盘 /', 145: 'ScrollLock', 186: ';', 187: '=', 188: ',', 189: '-', 190: '.', 191: '/', 192: '`', 219: '[', 220: '\\', 221: ']', 222: "'" };
+function keyName(vk) {
+  if (KEYNAME[vk]) return KEYNAME[vk];
+  if (vk >= 112 && vk <= 135) return 'F' + (vk - 111);
+  if (vk >= 96 && vk <= 105) return '小键盘 ' + (vk - 96);
+  if ((vk >= 48 && vk <= 57) || (vk >= 65 && vk <= 90)) return String.fromCharCode(vk);
+  return '键' + vk;
+}
+let capturing = false;
+function stopCapture() {
+  capturing = false; $('hkBtn').classList.remove('capturing'); drawHotkey();
+  window.removeEventListener('keydown', onCapture, true); api() && api().capture_hotkey(false);
+}
+function onCapture(e) {
+  e.preventDefault(); e.stopPropagation();
+  if ([16, 17, 18, 91, 92].includes(e.keyCode)) {   // 只按了 Ctrl/Alt/Shift：等主键
+    $('hkBtn').textContent = [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift'].filter(Boolean).join(' + ') + ' + …';
+    return;
+  }
+  if (e.keyCode === 27 && !e.ctrlKey && !e.altKey && !e.shiftKey) { stopCapture(); return toast('没改'); }
+  let vk = e.keyCode;
+  if (e.code === 'NumpadDecimal' || (e.code === 'NumpadDecimal' && vk === 46)) vk = 110;
+  const mods = []; if (e.ctrlKey) mods.push('ctrl'); if (e.altKey) mods.push('alt'); if (e.shiftKey) mods.push('shift');
+  const label = mods.map(m => ({ ctrl: 'Ctrl', alt: 'Alt', shift: 'Shift' }[m])).concat(keyName(vk)).join(' + ');
+  stopCapture();
+  setCfg({ hotkey: { vk, mods, label } }).then(r => {
+    if (r && r.ok === false) { api().boot().then(b => { S.cfg.hotkey = b.cfg.hotkey; drawHotkey(); }); }
+    else { drawHotkey(); toast('快捷键改成了 ' + label); drawList(); }
+  });
+}
+$('hkBtn').onclick = () => {
+  if (capturing) return stopCapture();
+  capturing = true; $('hkBtn').classList.add('capturing'); $('hkBtn').textContent = '请按新的键…';
+  api() && api().capture_hotkey(true);
+  window.addEventListener('keydown', onCapture, true);
+};
+$('hkReset').onclick = () => setCfg({ hotkey: { vk: 110, mods: [], label: '小键盘 .' } }, '已恢复成小键盘 .').then(drawHotkey);
+$('recBtn').onclick = () => api() && api().toggle();
+
+// ---------- Python 推过来的事件 ----------
 const app = {
   setState(s) {
     document.body.dataset.state = s;
-    clearInterval(timerId);
-    $('liveText').textContent = '';
-    if (s === 'loading') $('status').textContent = '正在加载模型…';
-    if (s === 'ready') $('status').textContent = '本地离线识别 · 就绪';
-    if (s === 'finishing') { $('status').textContent = '正在识别最后一句…'; $('liveText').textContent = '正在识别最后一句…'; }
-    if (s === 'recording') {
-      $('status').textContent = '正在听…';
-      startedAt = Date.now();
-      const tick = () => {
-        const n = Math.floor((Date.now() - startedAt) / 1000);
-        $('timer').textContent = String(Math.floor(n / 60)).padStart(2, '0') + ':' + String(n % 60).padStart(2, '0');
-      };
-      tick(); timerId = setInterval(tick, 250);
-    } else app.level(0);
+    const hk = (S.cfg.hotkey && S.cfg.hotkey.label) || '小键盘 .';
+    const map = { loading: ['', '正在加载模型…'], ready: ['blue', '电脑麦克风'], recording: ['red', '正在听…'], finishing: ['yellow', '识别最后一句…'] };
+    const [c, t] = map[s] || ['', s];
+    $('micDot').className = 'dot ' + c; $('micText').textContent = t;
+    $('recBtn').title = s === 'recording' ? '停止（' + hk + '）' : '开始用电脑麦克风说（' + hk + '）';
+    if (s !== 'recording') app.level(0);
   },
+  level(v) { $('recBtn').style.setProperty('--lvl', v.toFixed(3)); },
   phone(kind, d) {
-    const live = $('liveText');
-    const panel = $('phonePanel');
     if (kind === 'info' || kind === 'listening') {
-      $('phoneQr').innerHTML = d.qr ||
-        '<div class="tip">二维码没生成出来：请先运行 <b>pip install segno</b>，再重新打包</div>';
-      $('phoneIp').textContent = d.ips.length
-        ? '电脑 ' + d.ips.join('，') + ' · 端口 ' + d.port + ' · 配对码 ' + d.code
-        : '电脑没有连上网络';
-      if (d.phone) app.phone('connected', d.phone);
-      else if (!panel.dataset.seen) { panel.dataset.seen = 1; panel.classList.add('show'); }  // 第一次打开就把二维码亮出来
+      drawInfo(d);
+      if (d.phone) { S.linked = true; S.phone = d.phone; drawPhone(); }
     } else if (kind === 'connected') {
-      $('phoneState').textContent = '✓ 已连接 · ' + d;
-      $('phoneBtn').classList.add('linked');
-      panel.classList.add('linked'); panel.classList.remove('show');
-      app.toast('手机已连接：' + d);
+      S.linked = true; S.phone = d; drawPhone(); toast('手机已连接：' + d);
     } else if (kind === 'disconnected') {
-      $('phoneState').textContent = '用 iPhone 相机扫码，自动连接';
-      $('phoneBtn').classList.remove('linked');
-      panel.classList.remove('linked');
-      live.textContent = '';
-      app.toast('手机已断开');
+      S.linked = false; drawPhone(); $('live').classList.remove('on'); toast('手机已断开');
+    } else if (kind === 'paused') {
+      S.paused = d; drawPhone(); toast(d ? '已暂停接收手机：字和按键都不会打到电脑上' : '已恢复接收手机');
     } else if (kind === 'partial') {
-      if (document.body.dataset.state !== 'recording') live.textContent = d ? '📱 ' + d : '';
-    } else if (kind === 'final') {
-      live.textContent = '';
-      if (d && d.text) app.addLine(d.text, true, d.id);
-    } else if (kind === 'corrected') {
-      // AI 纠错回来了：把那张卡片换成改好的字，闪一下
-      const card = document.querySelector('.card[data-id="' + d.id + '"]');
-      if (card) {
-        card.querySelector('.txt').textContent = d.text;
-        card.classList.remove('fixed'); void card.offsetWidth; card.classList.add('fixed');
-      }
+      $('liveText').textContent = d || ''; $('live').classList.toggle('on', !!d);
+      clearTimeout(liveTimer); if (d) liveTimer = setTimeout(() => $('live').classList.remove('on'), 8000);
+    } else if (kind === 'target') {
+      S.target = d; drawTarget();
     } else if (kind === 'llm') {
-      $('fixStatus').textContent = d;
-      $('fixStatus').classList.toggle('ok', d.startsWith('就绪'));
+      drawLlm(S.cfg.correct === false ? '已关闭' : d);
     } else if (kind === 'words') {
-      // 从手机上的改动里学到了新词
-      $('fixWords').value = (d || []).join('\n');
-      app.toast('记住了新词：' + (d || []).slice(-1)[0]);
+      S.cfg.words = d || []; drawWords(); toast('记住了新词：' + (d || []).slice(-1)[0]);
     } else if (kind === 'command') {
-      live.textContent = '';
-      app.toast('语音命令：' + d, 1500);
+      $('live').classList.remove('on'); toast('语音命令：' + d, 1500);
     } else if (kind === 'error') {
-      app.toast(d, 5000);
+      toast(d, 5000);
     }
   },
-  addLine(text, fromPhone, id) {
-    $('empty').style.display = 'none';
-    const card = document.createElement('div'); card.className = 'card';
-    if (id != null) card.dataset.id = id;
-    const txt = document.createElement('div'); txt.className = 'txt';
-    txt.contentEditable = 'plaintext-only'; txt.spellcheck = false; txt.textContent = text;
-    const meta = document.createElement('div'); meta.className = 'meta';
-    const time = document.createElement('span'); time.className = 'time';
-    time.textContent = new Date().toTimeString().slice(0, 5);
-    if (fromPhone) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = '手机'; time.append(t); }
-    const btn = document.createElement('button'); btn.className = 'copy';
-    btn.innerHTML = COPY_ICON + '<span>复制</span>';
-    btn.onclick = () => {
-      copy(txt.innerText.trim());
-      btn.classList.add('done'); btn.innerHTML = OK_ICON + '<span>已复制</span>';
-      setTimeout(() => { btn.classList.remove('done'); btn.innerHTML = COPY_ICON + '<span>复制</span>'; }, 1400);
-    };
-    meta.append(time, btn); card.append(txt, meta); $('list').append(card);
-    $('list').scrollTop = $('list').scrollHeight;
-  },
-  level(v) {
-    // v: 0~1 的音量。光环放大，音量条跳动
-    $('ring').style.setProperty('--lvl', (1 + v * 0.38).toFixed(3));
-    const bars = $('bars').children, mid = (bars.length - 1) / 2;
-    for (let i = 0; i < bars.length; i++) {
-      const shape = 1 - Math.abs(i - mid) / (mid + 1);
-      const h = 4 + v * 14 * shape * (0.7 + Math.random() * 0.6);
-      bars[i].style.height = Math.min(18, h).toFixed(1) + 'px';
+  line(r) {                       // 新的一句，或者某句被纠正了
+    const i = S.items.findIndex(x => x.id === r.id);
+    const atBottom = $('main').scrollHeight - $('main').scrollTop - $('main').clientHeight < 80;
+    if (i >= 0) {
+      S.items[i] = r;
+      const old = document.querySelector('.rec[data-id="' + r.id + '"]');
+      if (old) { const el = recEl(r); el.classList.add('flash'); old.replaceWith(el); }
+    } else if (matches(r)) {
+      if (!S.items.length) { S.items.push(r); drawList(); }
+      else {
+        const prev = S.items[S.items.length - 1].t; S.items.push(r);
+        if (r.t - prev > 300) $('list').append(divider(r.t, prev));
+        const el = recEl(r); el.classList.add('new'); $('list').append(el);
+      }
+      if (atBottom) $('main').scrollTop = $('main').scrollHeight;
     }
+    if (r.text && i < 0) $('live').classList.remove('on');
+    refreshStatsSoon();
   },
-  toast(msg, ms) {
-    const t = $('toast'); t.textContent = msg; t.classList.add('show');
-    clearTimeout(toastId); toastId = setTimeout(() => t.classList.remove('show'), ms || 1800);
+  phones(list) {
+    const box = $('phoneList');
+    box.innerHTML = list && list.length ? list.map(p =>
+      '<div class="phone-row"><span class="dot ' + (p.online ? 'green' : '') + '"></span><b>' + esc(p.name) + '</b><span class="grow"></span>' +
+      '<span class="muted">' + (p.online ? '正连着' : '上次 ' + ago(p.t)) + '</span></div>').join('')
+      : '<div class="muted">还没有手机连过。</div>';
   },
-  hotkeyFailed() { $('hint').textContent = '快捷键启动失败，请点上面的按钮开始 / 停止'; },
+  autostart(on) { $('autostart').checked = !!on; },
+  toast,
+  hotkeyFailed() { $('hkTip').textContent = '快捷键启动失败（可能被安全软件拦了），请点顶部的麦克风按钮开始 / 停止'; $('hkTip').style.color = 'var(--red)'; },
 };
 window.app = app;
 
-function copy(text) { if (api()) api().copy(text); }
-function lines() { return [...document.querySelectorAll('.txt')].map(e => e.innerText.trim()).filter(Boolean); }
-
-$('mic').onclick = () => api() && api().toggle();
-$('copyAll').onclick = () => {
-  const all = lines();
-  if (!all.length) return app.toast('还没有文字');
-  copy(all.join('\n')); app.toast('已复制全部 ' + all.length + ' 句');
-};
-$('clear').onclick = () => {
-  if (!lines().length) return;
-  document.querySelectorAll('.card').forEach(c => c.remove());
-  $('empty').style.display = ''; app.toast('已清空');
-};
-$('newCode').onclick = () => {
-  if (!confirm('换一个新的配对码？\n旧二维码会作废，手机下次重连要重新扫码。')) return;
-  if (api()) api().new_code();
-  app.toast('已换新配对码，二维码已更新');
-};
-$('phoneBtn').onclick = () => $('phonePanel').classList.toggle('show');
-$('pin').onclick = () => {
-  const on = $('pin').classList.toggle('on');
-  if (api()) api().pin(on);
-  app.toast(on ? '窗口已置顶' : '已取消置顶');
-};
+function applyBoot(b) {
+  S.boot = b; S.cfg = b.cfg; S.paused = b.paused; S.target = b.target;
+  drawInfo(b.info);
+  S.linked = !!b.info.phone; S.phone = b.info.phone || ''; drawPhone(); drawTarget();
+  drawLlm(b.llm); app.phones(b.phones); app.setState(b.state);
+  if (b.hotkey_failed) app.hotkeyFailed();
+  $('fixOn').checked = b.cfg.correct; $('autoStyle').checked = b.cfg.auto_style; $('paraGap').value = b.cfg.para_gap;
+  $('autostart').checked = b.autostart; $('closeTray').checked = b.cfg.close_to_tray;
+  $('overlay').checked = b.cfg.overlay; $('onTop').checked = b.cfg.on_top;
+  $('fixModel').innerHTML = '<option>' + esc(b.cfg.model) + '</option>';
+  drawHotkey(); drawWords(); drawReps(); drawCmds(); drawPhrases(); drawApps();
+  if (!S.linked) go('conn');      // 手机还没连：先把二维码亮出来
+}
 window.addEventListener('pywebviewready', async () => {
-  api().ui_ready();
-  // 纠错设置：读出来填好，改了就存
-  const s = await api().fix_settings();
-  $('fixOn').checked = s.correct; $('fixWords').value = (s.words || []).join('\n');
-  $('fixModel').value = s.model || ''; $('fixStatus').textContent = s.correct ? s.status : '已关闭';
-  const save = () => api().set_fix_settings({
-    correct: $('fixOn').checked, model: $('fixModel').value.trim(),
-    words: $('fixWords').value.split('\n').map(w => w.trim()).filter(Boolean),
-  });
-  $('fixOn').onchange = save; $('fixWords').onchange = save; $('fixModel').onchange = save;
+  applyBoot(await api().ui_ready());
+  await loadHistory();
 });
 </script>
 </body>

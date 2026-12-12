@@ -255,6 +255,36 @@ class Corrector:
             self.model, self.status = None, "模型加载失败：%s" % e
             return False
 
+    def models(self):
+        """Ollama 里装了哪些模型（界面下拉框用）。还没连过 Ollama 的话先试自己开的，再试平时的"""
+        for base in [self.base, "http://127.0.0.1:%d" % OWN_PORT, OLLAMA]:
+            if not base:
+                continue
+            try:
+                return [m["name"] for m in self._call("/api/tags", timeout=3, base=base).get("models", [])]
+            except Exception:
+                continue
+        return []
+
+    def test(self, text):
+        """界面上的"试一试"：马上纠一句，返回 {"ok", "text", "msg"}（会等模型，别在界面线程里调）"""
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "text": "", "msg": "先输入一句话"}
+        try:
+            if not (self.model or self.check()):
+                return {"ok": False, "text": text, "msg": self.status}
+            t0 = time.time()
+            new = apply_fixes(text, self._ask(text, [], timeout=90))
+            ms = int((time.time() - t0) * 1000)
+            if self.status.startswith("就绪") or self.status.startswith("正在加载"):
+                self._set_status(self._ready_text())
+            return {"ok": True, "text": new or text, "changed": bool(new),
+                    "msg": ("改了" if new else "没发现错字") + "，用时 %.1f 秒" % (ms / 1000)}
+        except Exception as e:
+            self.model = None
+            return {"ok": False, "text": text, "msg": "纠错出错：%s" % e}
+
     def _ask(self, text, context, timeout=20):
         s = self.settings()
         words = [w.strip() for w in s.get("words", []) if w.strip()]

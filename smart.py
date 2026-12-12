@@ -51,6 +51,11 @@ APPS = {
 }
 STYLE_NAMES = {"chat": "聊天", "code": "代码", "doc": "文档", "normal": "正常"}
 
+# 下面三个由 phone_bridge 按设置填好（界面上改了会马上更新）
+OVERRIDES = {}       # 你自己给软件定的风格：进程名 -> 风格（盖过上面 APPS 里的）
+DISABLED = set()     # 关掉的语音命令（说了也当普通文字打出去）
+PHRASES = {}         # 你自己加的短语："说什么" -> "打出什么"
+
 
 def _proc_name(hwnd):
     pid = wt.DWORD()
@@ -87,6 +92,7 @@ def foreground():
     exe = _proc_name(hwnd).lower()
     title = _title(hwnd).strip()
     app, style = APPS.get(exe, (None, "normal"))
+    style = OVERRIDES.get(exe, style)
     if not app:
         # 不认识的软件：标题最后一段一般是软件名（"文档 - 软件名"）
         parts = re.split(r"\s+[-–—|]\s+", title)
@@ -164,10 +170,23 @@ def command(text):
     if not t or len(t) > 8:
         return None
     if t in COMMANDS:
-        return COMMANDS[t]
+        return None if t in DISABLED else COMMANDS[t]
     t2 = _PREFIX.sub("", t)
     t2 = re.sub(r"(一下|吧)$", "", t2)
+    if t2 in DISABLED:
+        return None
     return COMMANDS.get(t2)
+
+
+def phrase(text):
+    """整句只说了你加的某个短语（"发我邮箱"）：返回要打出去的字，否则 None"""
+    t = _bare(text)
+    if not t:
+        return None
+    for k, v in PHRASES.items():
+        if k and v and _bare(k) == t:
+            return v
+    return None
 
 
 def maybe_command(partial):
@@ -176,7 +195,8 @@ def maybe_command(partial):
     if not t or len(t) > 6:
         return False
     t2 = re.sub(r"(一下|吧)$", "", _PREFIX.sub("", t))
-    return any(k.startswith(t2) or k.startswith(t) for k in COMMANDS) if t2 else True
+    keys = [k for k in COMMANDS if k not in DISABLED]
+    return any(k.startswith(t2) or k.startswith(t) for k in keys) if t2 else True
 
 
 _EDIT = re.compile(r"^(?:请)?(?:帮我)?把(.+?)(?:改成|换成|替换成|改为|换为|改作)(.+?)$")

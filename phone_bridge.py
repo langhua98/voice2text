@@ -6,7 +6,8 @@
     P <文字>                  这句话目前识别到的全部文字（会不断变化）
     F <文字>                  这句话说完了，最终文字
     X                         撤掉这句话已经打上去的字
-    K enter|backspace|space|tab|escape|screenshot|copy|paste|newline|left|right|up|down   （screenshot = Win+Shift+S 框选截图，escape = 退出截图，copy/paste = Ctrl+C/Ctrl+V）
+    K enter|backspace|space|tab|escape|screenshot|copy|paste|newline|left|right|up|down|pcundo|redo|delete|home|end
+                              （pcundo/redo = Ctrl+Z/Ctrl+Y，delete/home/end 就是那几个键；screenshot = Win+Shift+S 框选截图，escape = 退出截图，copy/paste = Ctrl+C/Ctrl+V）
     D <n>                     连按 n 次退格（手机上"撤销上一句"用）
     PING                     电脑回 PONG
     AUDIO START 16000        开始发声音（16kHz 单声道 16 位 PCM），由电脑识别 + AI 纠错
@@ -48,8 +49,9 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 VK = {"enter": 0x0D, "backspace": 0x08, "space": 0x20, "tab": 0x09, "escape": 0x1B,
-      "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28}   # 方向键：手机上两指划移动光标
-EXTENDED = {0x25, 0x26, 0x27, 0x28, 0x5B}   # 这些是扩展键，要带 KEYEVENTF_EXTENDEDKEY
+      "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,   # 方向键：手机上两指划移动光标
+      "delete": 0x2E, "home": 0x24, "end": 0x23}
+EXTENDED = {0x25, 0x26, 0x27, 0x28, 0x5B, 0x2E, 0x24, 0x23}   # 这些是扩展键，要带 KEYEVENTF_EXTENDEDKEY
 # 组合键：依次按下，再倒序松开。screenshot = Win+Shift+S（Windows 自带框选截图）
 COMBO = {"screenshot": [0x5B, 0x10, 0x53],  # Win+Shift+S
          "copy": [0x11, 0x43],                # Ctrl+C
@@ -57,7 +59,9 @@ COMBO = {"screenshot": [0x5B, 0x10, 0x53],  # Win+Shift+S
          "cut": [0x11, 0x58],                 # Ctrl+X
          "selectall": [0x11, 0x41],           # Ctrl+A
          "save": [0x11, 0x53],                # Ctrl+S
-         "shiftenter": [0x10, 0x0D]}          # Shift+Enter（聊天软件里换行不发送）
+         "shiftenter": [0x10, 0x0D],          # Shift+Enter（聊天软件里换行不发送）
+         "pcundo": [0x11, 0x5A],              # Ctrl+Z（电脑上撤销）
+         "redo": [0x11, 0x59]}                # Ctrl+Y（重做）
 
 
 class KEYBDINPUT(ctypes.Structure):
@@ -106,6 +110,13 @@ def focus_target():
     tid = user32.GetWindowThreadProcessId(fg, None)
     focus = info.hwndFocus if tid and user32.GetGUIThreadInfo(tid, ctypes.byref(info)) else None
     return (fg, focus)
+
+
+def _own_window():
+    """前台窗口是不是这个程序自己的（开发时进程名是 python，只能按进程号认）"""
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+    return pid.value == os.getpid()
 
 
 def smart_focus():
@@ -224,7 +235,20 @@ DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": [],
             "auto_style": True,      # 按软件自动调整标点
             "para_gap": 6,           # 写文档时停顿超过这么多秒，下一句另起一段（0 = 不分段）
             "learned": {},           # "错词|对词" -> 改过几次
-            "replace": {}}           # 改过两次以上的：以后直接替换
+            "replace": {},           # 改过两次以上的：以后直接替换
+            "phones": {},            # 连过的手机：名字 -> 上次连上的时间
+            "commands_off": [],      # 关掉的语音命令
+            "phrases": {},           # 自己加的短语："说什么" -> "打出什么"
+            "app_styles": {},        # 自己给软件定的风格：进程名 -> chat/code/doc/normal
+            # 下面是电脑端程序本身的设置
+            "close_to_tray": True,   # 点窗口的 × 时缩到托盘，不退出
+            "overlay": True,         # 说话时屏幕下方显示悬浮条
+            "on_top": False,         # 窗口置顶
+            "hotkey": {"vk": 0x6E, "mods": [], "label": "小键盘 ."}}   # 电脑麦克风开始/停止的快捷键
+
+# 界面能改的设置
+EDITABLE = ("correct", "model", "words", "auto_style", "para_gap", "learned", "replace",
+            "commands_off", "phrases", "app_styles", "close_to_tray", "overlay", "on_top", "hotkey")
 
 
 def load_config():
@@ -241,7 +265,9 @@ def load_config():
     if not isinstance(cfg, dict):
         cfg = {}
     for k, v in DEFAULTS.items():
-        cfg.setdefault(k, v)
+        if not isinstance(cfg.get(k, v), type(v)) and not (isinstance(v, (int, float)) and isinstance(cfg.get(k), (int, float))):
+            cfg[k] = v                    # 类型不对（手改坏了）：用默认值
+        cfg.setdefault(k, json.loads(json.dumps(v)))   # 复制一份，免得改到 DEFAULTS
     code = str(cfg.get("code", ""))
     if not (len(code) == 6 and code.isdigit()):
         cfg["code"] = "%06d" % random.SystemRandom().randint(0, 999999)
@@ -309,7 +335,8 @@ def _unescape(s):
 class PhoneBridge:
     """on_event(kind, data) 把状态告诉界面：
     ('listening', {...}) ('connected', 手机名) ('disconnected', 手机名)
-    ('partial', 文字) ('final', 文字) ('error', 说明)"""
+    ('partial', 文字) ('final', {"id", "text"}) ('corrected', {"id", "text"})
+    ('target', 前台窗口) ('command', 命令名) ('paused', True/False) ('error', 说明)"""
 
     def __init__(self, on_event, engine_getter=lambda: None):
         self.on_event = on_event
@@ -338,6 +365,17 @@ class PhoneBridge:
         self.last_focus = None
         self.last_final_at = 0.0               # 上一句打完的时间（写文档时判断要不要分段）
         self.para = None                       # 这句要不要另起一段（这句第一次出字时定下来）
+        self.paused = False                    # 暂停接收：手机发来的字和按键都不打
+        self.pause_told = False                # 暂停后已经告诉过手机了
+        self.sessions = set()                  # 正在收音的会话（暂停时停掉）
+        self._apply_smart()
+
+    def _apply_smart(self):
+        """把设置里的命令开关、短语、软件风格交给 smart（马上生效）"""
+        smart.DISABLED = set(self.cfg.get("commands_off") or [])
+        smart.PHRASES = dict(self.cfg.get("phrases") or {})
+        smart.OVERRIDES = {k.lower(): v for k, v in (self.cfg.get("app_styles") or {}).items()
+                           if v in smart.STYLE_NAMES}
 
     # ----- 纠错设置（界面调用）-----
     def settings(self):
@@ -346,12 +384,59 @@ class PhoneBridge:
                 "auto_style": self.cfg["auto_style"]}
 
     def set_settings(self, s):
-        for k in ("correct", "model", "words", "auto_style"):
-            if k in s:
-                self.cfg[k] = s[k]
-        save_config(self.cfg)
-        self.corrector.model = None            # 模型可能换了，下次重新检查
-        threading.Thread(target=self._check_llm, daemon=True).start()
+        self.update(s)
+
+    def update(self, s):
+        """界面改了设置：存起来，马上生效"""
+        llm = False
+        with self.lock:
+            for k in EDITABLE:
+                if k in s:
+                    if k in ("correct", "model") and s[k] != self.cfg.get(k):
+                        llm = True
+                    self.cfg[k] = s[k]
+            if "words" in s:
+                self.cfg["words"] = [w for w in self.cfg["words"] if isinstance(w, str) and w.strip()][-200:]
+            save_config(self.cfg)
+        self._apply_smart()
+        if llm:
+            self.corrector.model = None        # 模型可能换了，下次重新检查
+            threading.Thread(target=self._check_llm, daemon=True).start()
+        if "app_styles" in s or "auto_style" in s:
+            exe = self.fg.get("exe", "")       # 当前软件的风格按新规则重算
+            self.fg = dict(self.fg, style=smart.OVERRIDES.get(exe, smart.APPS.get(exe, ("", "normal"))[1]))
+            self.on_event("target", self.target())
+            if self.client:
+                self._send_where(self.client)
+
+    def target(self):
+        """字会打到哪儿（给界面）：软件名、窗口标题、风格"""
+        fg = dict(self.fg)
+        fg["style"] = self._style()
+        fg["style_name"] = smart.STYLE_NAMES.get(fg["style"], "")
+        return fg
+
+    def phones(self):
+        """连过的手机，最近连的在前：[{"name", "t", "online"}]"""
+        cur = self.client_name if self.client else ""
+        return [{"name": n, "t": t, "online": n == cur}
+                for n, t in sorted(self.cfg.get("phones", {}).items(), key=lambda x: -x[1])]
+
+    def set_paused(self, on):
+        """暂停接收手机：连接不断（断了手机会以为配对码错了），只是字和按键都不打"""
+        self.paused = bool(on)
+        self.pause_told = False
+        if self.paused:
+            for s in list(self.sessions):
+                s.drop()
+            self.region.reset()
+            self.typer.typed = ""
+        self.on_event("paused", self.paused)
+
+    def _tell_paused(self, conn):
+        if not self.pause_told:
+            self.pause_told = True
+            self._send(conn, "S E " + _escape("电脑端暂停接收了，字不会打到电脑上（在电脑托盘菜单里取消暂停）"))
 
     def _check_llm(self):
         if self.cfg["correct"]:
@@ -377,6 +462,16 @@ class PhoneBridge:
         self.on_event("partial", text)
 
     def _asr_final(self, conn, text):
+        rep = smart.phrase(text)
+        if rep:                                # 你加的短语：原样打出去，不纠错
+            pre = self._para()
+            self._sentence_done()
+            self.sid += 1
+            self.region.add_final(self.sid, pre + rep, settled=True)
+            self._send(conn, "S F %d %s" % (self.sid, _escape(rep)))
+            self.on_event("final", {"id": self.sid, "text": rep, "phrase": text})
+            self._mark_last(pre + rep)
+            return
         if self._special(conn, text, lambda: self.region.set_partial("")):
             self.para = None
             return
@@ -525,12 +620,13 @@ class PhoneBridge:
                 fg = smart.foreground()
             except Exception:
                 continue
-            if fg.get("exe") == "语音转文字":
-                continue          # 点了这个程序自己的窗口，不算换了地方
+            if fg.get("exe") == "语音转文字" or _own_window():
+                continue          # 点了这个程序自己的窗口（主窗口、悬浮条），不算换了地方
             self.fg = fg
             key = (fg["exe"], fg["title"], self._style())
             if key != last:
                 last = key
+                self.on_event("target", self.target())
                 c = self.client
                 if c:
                     self._send_where(c)
@@ -636,12 +732,24 @@ class PhoneBridge:
                     pass
             conn.sendall(("OK %s\n" % socket.gethostname()).encode("utf-8"))
             conn.settimeout(None)
+            with self.lock:
+                self.cfg.setdefault("phones", {})[name] = time.time()
+                save_config(self.cfg)
             self.on_event("connected", name)
             self._send_where(conn)
             self.corrector.warm()   # 模型闲置被释放了的话，趁手机刚连上先加载回来
             for raw in f:
                 line = raw.decode("utf-8", "replace").rstrip("\r\n")
                 cmd, _, arg = line.partition(" ")
+                if self.paused and cmd in ("A", "AUDIO", "P", "F", "X", "K", "D"):
+                    # 暂停接收：字和按键都不打；正在收音的话停掉
+                    if session:
+                        session.stop()
+                        self.sessions.discard(session)
+                        session = None
+                    if cmd != "A":
+                        self._tell_paused(conn)
+                    continue
                 if cmd == "A":                       # 一段音频（最常见，放最前）
                     if session:
                         session.feed_b64(arg)
@@ -649,6 +757,7 @@ class PhoneBridge:
                     if arg.startswith("START"):
                         if session:
                             session.stop()
+                            self.sessions.discard(session)
                         eng = self.engine_getter()
                         if eng is None:
                             self._send(conn, "S E " + _escape("电脑上的识别模型还在加载，稍等几秒再试"))
@@ -657,8 +766,10 @@ class PhoneBridge:
                             session = AudioSession(
                                 eng, lambda t, c=conn: self._asr_partial(c, t),
                                 lambda t, c=conn: self._asr_final(c, t))
+                            self.sessions.add(session)
                     elif arg.startswith("STOP") and session:
                         session.stop()
+                        self.sessions.discard(session)
                         session = None
                 elif cmd == "P":
                     text = _unescape(arg)
@@ -677,16 +788,29 @@ class PhoneBridge:
                     if self.typer.interrupted():
                         self.typer.typed = ""
                         self.text_skip = True
+                    rep = smart.phrase(text)
+                    said = None                    # 当文字记下来的那句（命令不记）
                     if self.text_skip:
                         self.text_skip = False
+                        said = text                # 被你打断了，没打完，但还是记到历史里
+                    elif rep:                      # 你加的短语：原样打出去
+                        pre = self._para()
+                        self.typer.update(pre + rep, final=True)
+                        self._mark_last(pre + rep)
+                        self._sentence_done()
+                        said = rep
                     elif not self._special(conn, text, lambda: self.typer.update("", final=True)):
                         text = self._fmt(text, True)
                         pre = self._para()
                         self.typer.update(pre + text, final=True)
                         self._mark_last(pre + text)
                         self._sentence_done()
+                        said = text
                     self.para = None
-                    self.on_event("final", {"id": None, "text": text})
+                    if said:
+                        self.on_event("final", {"id": None, "text": said, "phrase": text if rep else None})
+                    else:
+                        self.on_event("partial", "")
                 elif cmd == "X":
                     if session:
                         session.drop()
@@ -725,6 +849,7 @@ class PhoneBridge:
         finally:
             if session:
                 session.stop()
+                self.sessions.discard(session)
             with self.lock:
                 mine = self.client is conn
                 if mine:

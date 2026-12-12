@@ -1,4 +1,4 @@
-"""语音转文字 —— 本地离线识别（SenseVoice + sherpa-onnx），界面见 ui.html"""
+"""语音转文字 —— 本地离线识别（SenseVoice + sherpa-onnx），界面见 ui.html，悬浮条见 overlay.html"""
 import ctypes
 import ctypes.wintypes
 import json
@@ -7,16 +7,22 @@ import queue
 import sys
 import threading
 import time
+import winreg
 
 import numpy as np
 import sounddevice as sd
 import sherpa_onnx
 import webview
 
+import smart
+from history import History
 from phone_bridge import PhoneBridge
+from tray import Tray
 
 SAMPLE_RATE = 16000
 VK_DECIMAL = 0x6E  # 小键盘的「.」键
+APP_TITLE = "语音转文字"
+OVERLAY_TITLE = "语音转文字 · 悬浮条"   # 悬浮条窗口的标题，按它找窗口句柄（不会显示出来）
 
 
 def base_dir():
@@ -56,6 +62,91 @@ class Engine:
         return s.result.text.strip()
 
 
+# ---------- Windows 小工具 ----------
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+user32.FindWindowW.restype = ctypes.wintypes.HWND
+user32.FindWindowW.argtypes = [ctypes.wintypes.LPCWSTR, ctypes.wintypes.LPCWSTR]
+user32.ShowWindow.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+user32.SetWindowPos.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+user32.GetWindowLongW.argtypes = [ctypes.wintypes.HWND, ctypes.c_int]
+user32.SetWindowLongW.argtypes = [ctypes.wintypes.HWND, ctypes.c_int, ctypes.c_long]
+user32.GetForegroundWindow.restype = ctypes.wintypes.HWND
+user32.MonitorFromWindow.restype = ctypes.wintypes.HANDLE
+user32.MonitorFromWindow.argtypes = [ctypes.wintypes.HWND, ctypes.wintypes.DWORD]
+user32.IsWindowVisible.argtypes = [ctypes.wintypes.HWND]
+user32.IsIconic.argtypes = [ctypes.wintypes.HWND]
+user32.SetForegroundWindow.argtypes = [ctypes.wintypes.HWND]
+user32.GetWindowThreadProcessId.argtypes = [ctypes.wintypes.HWND, ctypes.POINTER(ctypes.wintypes.DWORD)]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.wintypes.BOOL, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.wintypes.DWORD), ("rcMonitor", ctypes.wintypes.RECT),
+                ("rcWork", ctypes.wintypes.RECT), ("dwFlags", ctypes.wintypes.DWORD)]
+
+
+def find_my_window(title):
+    """按标题找本进程自己的窗口（别的程序、同名文件夹窗口不算）"""
+    found = []
+    me = os.getpid()
+
+    def cb(hwnd, _):
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n == len(title):
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            pid = ctypes.wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if buf.value == title and pid.value == me:
+                found.append(hwnd)
+                return False
+        return True
+
+    user32.EnumWindows(EnumWindowsProc(cb), 0)
+    return found[0] if found else None
+
+
+# ---------- 开机自启 ----------
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "语音转文字"
+
+
+def autostart_command():
+    """开机时运行的命令：打包后就是 exe 本身；开发时用 pythonw（不弹黑窗口）跑这个脚本"""
+    if getattr(sys, "frozen", False):
+        return '"%s" --hidden' % sys.executable
+    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    if not os.path.isfile(pyw):
+        pyw = sys.executable
+    return '"%s" "%s" --hidden' % (pyw, os.path.abspath(__file__))
+
+
+def get_autostart():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            v, _ = winreg.QueryValueEx(k, RUN_NAME)
+            return bool(v)
+    except OSError:
+        return False
+
+
+def set_autostart(on):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, autostart_command())
+            else:
+                try:
+                    winreg.DeleteValue(k, RUN_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError:
+        return False
+
+
 # ---------- 全局快捷键 ----------
 class KBDLLHOOKSTRUCT(ctypes.Structure):
     _fields_ = [("vkCode", ctypes.wintypes.DWORD), ("scanCode", ctypes.wintypes.DWORD),
@@ -65,80 +156,263 @@ class KBDLLHOOKSTRUCT(ctypes.Structure):
 
 HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, ctypes.wintypes.WPARAM,
                               ctypes.wintypes.LPARAM)
+MOD_VK = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10}
+DEFAULT_HOTKEY = {"vk": VK_DECIMAL, "mods": [], "label": "小键盘 ."}
 
 
-def listen_global_hotkey(events):
-    """全局监听小键盘「.」，在任何窗口都能用。
-    NumLock 开着时它是 VK_DECIMAL；关着时它是不带「扩展」标记的 Delete，
-    这样能和键盘上单独的 Delete 键（带扩展标记）区分开。"""
-    user32 = ctypes.windll.user32
+def listen_global_hotkey(events, get_hotkey):
+    """全局监听开始/停止的快捷键，在任何窗口都能用。get_hotkey() 返回 {"vk", "mods"}，随时能改。
+    默认的小键盘「.」：NumLock 开着时它是 VK_DECIMAL；关着时它是不带「扩展」标记的 Delete，
+    这样能和键盘上单独的 Delete 键（带扩展标记）区分开。
+    别的键：主键的虚拟键码对上，而且 Ctrl/Alt/Shift 按住的情况和设置的完全一样才算。"""
     kernel32 = ctypes.windll.kernel32
-    user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
-                                      ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM]
-    user32.CallNextHookEx.restype = ctypes.c_ssize_t
-    user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, ctypes.c_void_p,
-                                         ctypes.wintypes.DWORD]
-    user32.SetWindowsHookExW.restype = ctypes.c_void_p
+    u32 = ctypes.windll.user32
+    u32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                   ctypes.wintypes.WPARAM, ctypes.wintypes.LPARAM]
+    u32.CallNextHookEx.restype = ctypes.c_ssize_t
+    u32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, ctypes.c_void_p,
+                                      ctypes.wintypes.DWORD]
+    u32.SetWindowsHookExW.restype = ctypes.c_void_p
     kernel32.GetModuleHandleW.restype = ctypes.c_void_p
 
     WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN = 13, 0x0100, 0x0104
     VK_DELETE, LLKHF_EXTENDED = 0x2E, 0x01
-    held = [False]
+    held = [False]   # 按下时吞掉了：松开也要吞掉；按住不放时只算一次
+
+    def pressed(vk):
+        return bool(user32.GetAsyncKeyState(vk) & 0x8000)
 
     def proc(n_code, w_param, l_param):
         if n_code == 0:
             k = ctypes.cast(l_param, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-            is_pad_dot = k.vkCode == VK_DECIMAL or (
-                k.vkCode == VK_DELETE and not (k.flags & LLKHF_EXTENDED))
-            if is_pad_dot:
-                if w_param in (WM_KEYDOWN, WM_SYSKEYDOWN):
-                    if not held[0]:  # 按住不放时只算一次
-                        held[0] = True
-                        events.put("toggle")
+            hk = get_hotkey()
+            if hk:
+                vk = int(hk.get("vk") or VK_DECIMAL)
+                mods = set(hk.get("mods") or [])
+                down = w_param in (WM_KEYDOWN, WM_SYSKEYDOWN)
+                if vk == VK_DECIMAL and not mods:
+                    hit = k.vkCode == VK_DECIMAL or (k.vkCode == VK_DELETE and not (k.flags & LLKHF_EXTENDED))
+                    mods_ok = True
                 else:
-                    held[0] = False
-                return 1  # 吞掉这个键，避免在别的软件里删字或打出小数点
-        return user32.CallNextHookEx(None, n_code, w_param, l_param)
+                    hit = k.vkCode == vk
+                    mods_ok = all(pressed(v) == (m in mods) for m, v in MOD_VK.items())
+                if hit:
+                    if down:
+                        if held[0]:
+                            return 1
+                        if mods_ok:
+                            held[0] = True
+                            events.put("toggle")
+                            if "alt" in mods:
+                                # 只按了 Alt 又松开，软件会以为你要点菜单栏：补一个没用的键打断它
+                                u32.keybd_event(0xE8, 0, 0, 0)
+                                u32.keybd_event(0xE8, 0, 2, 0)
+                            return 1  # 吞掉这个键，避免在别的软件里删字或打出小数点
+                    elif held[0]:
+                        held[0] = False
+                        return 1
+        return u32.CallNextHookEx(None, n_code, w_param, l_param)
 
     callback = HOOKPROC(proc)
-    hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, callback,
-                                    kernel32.GetModuleHandleW(None), 0)
+    hook = u32.SetWindowsHookExW(WH_KEYBOARD_LL, callback, kernel32.GetModuleHandleW(None), 0)
     if not hook:
         events.put("hotkey_failed")
         return
     msg = ctypes.wintypes.MSG()
-    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+    while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
         pass
     del callback
 
 
+def valid_hotkey(hk):
+    """检查界面传来的快捷键。单独一个字母、数字、空格、回车这类打字常用的键不行（会把打字吞掉）"""
+    try:
+        vk = int(hk.get("vk"))
+        mods = [m for m in hk.get("mods") or [] if m in MOD_VK]
+    except (TypeError, ValueError, AttributeError):
+        return None
+    if not (0 < vk < 255) or vk in (0x10, 0x11, 0x12, 0x5B, 0x5C):
+        return None
+    typing = (0x30 <= vk <= 0x5A) or vk in (0x08, 0x09, 0x0D, 0x20, 0x1B) or 0xBA <= vk <= 0xDF
+    if typing and not (set(mods) & {"ctrl", "alt"}):
+        return None
+    return {"vk": vk, "mods": mods, "label": str(hk.get("label") or "")[:40]}
+
+
 # ---------- 剪贴板 ----------
 def set_clipboard(text):
-    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    kernel32 = ctypes.windll.kernel32
+    u32 = ctypes.windll.user32
     kernel32.GlobalAlloc.restype = ctypes.c_void_p
     kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
     kernel32.GlobalLock.restype = ctypes.c_void_p
     kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
     kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
-    user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
-    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    u32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    u32.OpenClipboard.argtypes = [ctypes.c_void_p]
     data = text.encode("utf-16-le") + b"\x00\x00"
     for _ in range(10):  # 剪贴板可能被别的程序短暂占用
-        if user32.OpenClipboard(None):
+        if u32.OpenClipboard(None):
             break
         time.sleep(0.03)
     else:
         return False
     try:
-        user32.EmptyClipboard()
+        u32.EmptyClipboard()
         h = kernel32.GlobalAlloc(0x0002, len(data))  # GMEM_MOVEABLE
         p = kernel32.GlobalLock(h)
         ctypes.memmove(p, data, len(data))
         kernel32.GlobalUnlock(h)
-        user32.SetClipboardData(13, h)  # CF_UNICODETEXT
+        u32.SetClipboardData(13, h)  # CF_UNICODETEXT
     finally:
-        user32.CloseClipboard()
+        u32.CloseClipboard()
     return True
+
+
+# ---------- 悬浮条 ----------
+class Overlay:
+    """说话时屏幕下方的一条：字会打到哪儿 + 正在说的字。
+    关键：它绝不能抢键盘焦点，否则字会打进它自己。所以不用 pywebview 的 show()，
+    而是拿到窗口句柄后用 ShowWindow(SW_SHOWNOACTIVATE) 和带 SWP_NOACTIVATE 的 SetWindowPos。"""
+    W, H = 560, 64            # 逻辑像素，按屏幕缩放换算
+    LINGER = 1.2              # 说完后再停留几秒
+
+    def __init__(self, core):
+        self.core = core
+        self.window = None
+        self.hwnd = None
+        self.q = queue.Queue()
+        self.visible = False
+        self.mode = ""            # 正在显示什么：live 正在说 / final 说完的句子 / cmd 语音命令 / rec 电脑录音
+        threading.Thread(target=self._worker, daemon=True).start()
+
+    def enabled(self):
+        return bool(self.core.phone.cfg.get("overlay", True)) and self.window is not None
+
+    def post(self, kind, text=""):
+        self.q.put((kind, text))
+
+    def _find(self):
+        if not self.hwnd:
+            self.hwnd = find_my_window(OVERLAY_TITLE) or user32.FindWindowW(None, OVERLAY_TITLE)
+            if self.hwnd:
+                # 工具窗口（不在任务栏出现）+ 不抢焦点 + 总在最前
+                ex = user32.GetWindowLongW(self.hwnd, -20)
+                ex = (ex | 0x80 | 0x08000000 | 0x8) & ~0x40000
+                user32.SetWindowLongW(self.hwnd, -20, ex)
+                try:   # Win11 圆角
+                    v = ctypes.c_int(2)
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(self.hwnd, 33, ctypes.byref(v), 4)
+                except Exception:
+                    pass
+        return self.hwnd
+
+    def _place(self):
+        """放到前台窗口所在屏幕的下方中间，任务栏上面"""
+        hwnd = self._find()
+        if not hwnd:
+            return False
+        mon = user32.MonitorFromWindow(user32.GetForegroundWindow(), 2)   # MONITOR_DEFAULTTONEAREST
+        mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+        if not user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            return False
+        scale = 1.0
+        try:
+            dx, dy = ctypes.c_uint(), ctypes.c_uint()
+            ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy))
+            scale = (dx.value or 96) / 96
+        except Exception:
+            pass
+        w, h = int(self.W * scale), int(self.H * scale)
+        r = mi.rcWork
+        x = r.left + (r.right - r.left - w) // 2
+        y = r.bottom - h - int(18 * scale)
+        # HWND_TOPMOST=-1；SWP_NOACTIVATE=0x10
+        user32.SetWindowPos(hwnd, ctypes.wintypes.HWND(-1), x, y, w, h, 0x10)
+        return True
+
+    def _js(self, code):
+        try:
+            self.window.evaluate_js(code)
+        except Exception:
+            pass
+
+    def _show(self, mode, text):
+        if not self.enabled():
+            return
+        self.mode = mode
+        t = self.core.phone.target()
+        where = t.get("app") or ""
+        if t.get("title"):
+            where += " · " + t["title"]
+        self._js("ov.set(%s, %s, %s)" % (json.dumps(mode), json.dumps(where, ensure_ascii=False),
+                                         json.dumps(text or "", ensure_ascii=False)))
+        # 看窗口真实的显示状态，不只看自己记的：窗口可能被别的原因藏起来了
+        if not (self.visible and self._find() and user32.IsWindowVisible(self.hwnd)) and self._place():
+            user32.ShowWindow(self.hwnd, 4)     # SW_SHOWNOACTIVATE：显示但不激活
+            self.visible = True
+
+    def hide(self):
+        if self._find() and user32.IsWindowVisible(self.hwnd):
+            user32.ShowWindow(self.hwnd, 0)     # SW_HIDE
+        self.visible = False
+
+    def _worker(self):
+        recording = False
+        hide_at = None
+        back_to_rec = None                       # 电脑录音时：显示完一句后回到"正在听"
+        while True:
+            timeout = None
+            now = time.time()
+            for t in (hide_at, back_to_rec):
+                if t:
+                    timeout = max(0.01, min(timeout or 99, t - now))
+            try:
+                kind, text = self.q.get(timeout=timeout)
+                # 积压了好几条字幕的话只要最后一条
+                while kind == "partial" and not self.q.empty():
+                    k2, t2 = self.q.get()
+                    if k2 != "partial":
+                        self.q.put((k2, t2))
+                        break
+                    text = t2
+            except queue.Empty:
+                now = time.time()
+                if back_to_rec and now >= back_to_rec:
+                    back_to_rec = None
+                    if recording:
+                        self._show("rec", "正在听…")
+                if hide_at and now >= hide_at:
+                    hide_at = None
+                    if not recording:
+                        self.hide()
+                continue
+            if kind == "partial":
+                if text:
+                    hide_at = None
+                    self._show("live", text)
+                elif self.visible and not recording and self.mode == "live":
+                    hide_at = time.time() + 0.6     # 字幕清空了；正在显示的句子、命令不受影响
+            elif kind in ("final", "command"):
+                self._show("final" if kind == "final" else "cmd",
+                           text if kind == "final" else "语音命令：" + text)
+                if recording:
+                    back_to_rec = time.time() + self.LINGER
+                else:
+                    hide_at = time.time() + self.LINGER
+            elif kind == "rec":
+                recording = text == "on"
+                if text == "on":
+                    hide_at = None
+                    self._show("rec", "正在听…")
+                elif text == "finishing":
+                    recording = True
+                    self._show("rec", "正在识别最后一句…")
+                else:
+                    hide_at = time.time() + self.LINGER
+            elif kind == "hide":
+                hide_at = None
+                self.hide()
 
 
 class Core:
@@ -155,14 +429,16 @@ class Core:
         self.level = 0.0
         self.count = 0
         self.hotkey_failed = False
+        self.hotkey_paused = False           # 界面上正在录新快捷键时，先不响应旧的
         self.ui_loaded = False
+        self.quitting = False
         self.lock = threading.Lock()
+        self.tray = None
+        self.history = History()
         self.phone = PhoneBridge(self.on_phone, lambda: self.engine)
+        self.overlay = Overlay(self)
 
-    def on_phone(self, kind, data):
-        # 手机那边的状态和文字推给界面
-        self.js(f"app.phone({json.dumps(kind)}, {json.dumps(data, ensure_ascii=False)})")
-
+    # ----- 推给界面 -----
     def js(self, code):
         if self.window and self.ui_loaded:
             try:
@@ -170,15 +446,113 @@ class Core:
             except Exception:
                 pass
 
-    def set_state(self, s):
-        self.state = s
-        self.js(f"app.setState({json.dumps(s)})")
+    def call(self, fn, *args):
+        self.js("app.%s(%s)" % (fn, ", ".join(json.dumps(a, ensure_ascii=False) for a in args)))
 
+    def on_phone(self, kind, data):
+        # 手机那边的状态和文字：说完的句子先存进历史，再推给界面（记录页）
+        if kind == "final":
+            text = (data or {}).get("text")
+            if text:
+                rec = self.history.add(text, "phone", key=data.get("id"))
+                self.call("line", rec)
+                self.overlay.post("final", text)
+            self.call("phone", "partial", "")
+            return
+        if kind == "corrected":
+            rec = self.history.correct(data.get("id"), data.get("text", ""))
+            if rec:
+                self.call("line", rec)
+            return
+        if kind == "partial":
+            self.overlay.post("partial", data)
+        elif kind == "command":
+            self.overlay.post("command", data)
+        elif kind in ("connected", "disconnected", "paused"):
+            self.update_tray()
+            if kind != "paused":
+                self.call("phones", self.phone.phones())
+        self.call("phone", kind, data)
+
+    def update_tray(self):
+        if not self.tray:
+            return
+        linked = bool(self.phone.client)
+        tip = APP_TITLE + (" · 手机已连接：" + self.phone.client_name if linked else " · 手机没连")
+        if self.phone.paused:
+            tip += "（暂停接收）"
+        self.tray.set_status(linked, tip)
+
+    def set_state(self, s):
+        old, self.state = self.state, s
+        if s == "recording":
+            self.overlay.post("rec", "on")
+        elif s == "finishing":
+            self.overlay.post("rec", "finishing")
+        elif old in ("recording", "finishing"):
+            self.overlay.post("rec", "off")
+        self.call("setState", s)
+
+    # ----- 窗口 -----
+    def main_hwnd(self):
+        return find_my_window(APP_TITLE)
+
+    def show_window(self):
+        try:
+            self.window.show()
+        except Exception:
+            pass
+        hwnd = self.main_hwnd()
+        if hwnd:
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, 9)    # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+
+    def hide_window(self):
+        try:
+            self.window.hide()
+        except Exception:
+            pass
+
+    def quit(self):
+        self.quitting = True
+        try:
+            if self.tray:
+                self.tray.remove()
+            self.phone.shutdown()   # 关掉自己开的 Ollama，释放纠错模型占的内存
+        finally:
+            os._exit(0)
+
+    def start_tray(self):
+        icon = os.path.join(base_dir(), "icon.ico")
+
+        def menu():
+            return [("显示窗口", lambda: threading.Thread(target=self.show_window, daemon=True).start(), False),
+                    ("暂停接收手机", lambda: self.phone.set_paused(not self.phone.paused), self.phone.paused),
+                    ("开机自启", self.toggle_autostart, get_autostart()),
+                    None,
+                    ("退出", self.quit, False)]
+
+        self.tray = Tray(icon, APP_TITLE + " · 手机没连",
+                         lambda: threading.Thread(target=self.show_window, daemon=True).start(), menu)
+        self.update_tray()
+
+    def toggle_autostart(self):
+        set_autostart(not get_autostart())
+        self.call("autostart", get_autostart())
+
+    # ----- 后台 -----
     def run_background(self):
-        threading.Thread(target=listen_global_hotkey, args=(self.events,), daemon=True).start()
+        threading.Thread(target=listen_global_hotkey, args=(self.events, self.get_hotkey), daemon=True).start()
         threading.Thread(target=self.event_loop, daemon=True).start()
         threading.Thread(target=self.load_model, daemon=True).start()
+        self.start_tray()
         self.phone.start()
+
+    def get_hotkey(self):
+        if self.hotkey_paused:
+            return None
+        return self.phone.cfg.get("hotkey") or DEFAULT_HOTKEY
 
     def event_loop(self):
         while True:
@@ -187,14 +561,14 @@ class Core:
                 self.toggle()
             elif ev == "hotkey_failed":
                 self.hotkey_failed = True
-                self.js("app.hotkeyFailed()")
+                self.call("hotkeyFailed")
 
     def load_model(self):
         try:
             self.engine = Engine()
             self.set_state("ready")
         except Exception as e:
-            self.js(f"app.toast({json.dumps('模型加载失败：' + str(e))})")
+            self.call("toast", "模型加载失败：" + str(e))
 
     def toggle(self):
         with self.lock:
@@ -220,7 +594,7 @@ class Core:
                 msg = "没有找到麦克风，请先连接耳机或麦克风"
             else:
                 msg = "无法打开麦克风：" + str(e)
-            self.js(f"app.toast({json.dumps(msg)}, 4000)")
+            self.call("toast", msg, 4000)
             return
         self.recording = True
         self.count = 0
@@ -244,7 +618,7 @@ class Core:
         self.audio_q.put(x)
 
     def level_loop(self):
-        # 把音量推给界面，让麦克风光环跟着声音动
+        # 把音量推给界面，让录音按钮跟着声音动
         shown = 0.0
         while self.recording:
             target = min(1.0, self.level * 14)
@@ -268,7 +642,7 @@ class Core:
                 self.drain(vad)
                 self.set_state("ready")
                 if self.count == 0:
-                    self.js("app.toast('没有听到说话，检查一下麦克风？')")
+                    self.call("toast", "没有听到说话，检查一下麦克风？")
                 return
             self.hist = np.concatenate([self.hist, chunk])
             buf = np.concatenate([buf, chunk])
@@ -294,35 +668,155 @@ class Core:
             text = self.engine.recognize(samples)
             if text:
                 self.count += 1
-                self.js(f"app.addLine({json.dumps(text)})")
+                rec = self.history.add(text, "pc")     # 电脑麦克风说的话也进历史
+                self.call("line", rec)
+                self.overlay.post("final", text)
 
 
 class Api:
-    """界面（ui.html）能调用的方法。"""
+    """界面（ui.html）能调用的方法。pywebview 每次调用都在单独的线程里跑，慢一点也不会卡界面。"""
 
     def __init__(self, core):
         self._core = core
 
+    # ----- 启动 -----
     def ui_ready(self):
         c = self._core
         c.ui_loaded = True
-        c.set_state(c.state)
-        if c.hotkey_failed:
-            c.js("app.hotkeyFailed()")
-        c.on_phone("info", c.phone.info())
+        return self.boot()
 
+    def boot(self):
+        """界面一打开要的全部东西"""
+        c, p = self._core, self._core.phone
+        cfg = {k: p.cfg.get(k) for k in ("correct", "model", "words", "auto_style", "para_gap", "learned",
+                                          "replace", "commands_off", "phrases", "app_styles",
+                                          "close_to_tray", "overlay", "on_top", "hotkey")}
+        apps, seen = [], set()
+        for exe, (name, style) in smart.APPS.items():
+            if exe != "语音转文字":
+                apps.append({"exe": exe, "app": name, "style": style})
+                seen.add(exe)
+        return {
+            "state": c.state, "hotkey_failed": c.hotkey_failed, "cfg": cfg,
+            "info": p.info(), "target": p.target(), "phones": p.phones(), "paused": p.paused,
+            "llm": p.corrector.status if p.cfg["correct"] else "已关闭",
+            "commands": [{"say": k, "kind": v[0], "name": v[1],
+                          "label": smart.LABELS.get("newline" if v[0] == "newline" else v[1], v[1])}
+                         for k, v in smart.COMMANDS.items()],
+            "apps": apps, "styles": smart.STYLE_NAMES, "autostart": get_autostart(),
+            "frozen": bool(getattr(sys, "frozen", False)),
+        }
+
+    # ----- 记录 -----
+    def history(self, q="", day=None):
+        h = self._core.history
+        return {"items": h.query(q, day or None), "stats": h.stats(), "days": h.days()}
+
+    def history_edit(self, rid, text):
+        return self._core.history.edit(int(rid), str(text))
+
+    def history_delete(self, rid):
+        self._core.history.delete(int(rid))
+        return True
+
+    def history_clear(self, day=None):
+        self._core.history.clear(day or None)
+        return True
+
+    def copy_all(self, q="", day=None):
+        items = self._core.history.query(q, day or None, limit=20000)
+        set_clipboard("\n".join(x["text"] for x in items))
+        return len(items)
+
+    def export(self, q="", day=None):
+        """存成 .txt，返回保存的路径（取消了返回空）"""
+        name = "语音记录-%s.txt" % (day or time.strftime("%Y-%m-%d"))
+        try:
+            got = self._core.window.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                                       file_types=("文本文件 (*.txt)", "所有文件 (*.*)"))
+        except Exception:
+            got = None
+        if not got:
+            return ""
+        path = got if isinstance(got, str) else got[0]
+        with open(path, "w", encoding="utf-8-sig") as f:   # 带 BOM，记事本打开不乱码
+            f.write(self._core.history.export_text(q, day or None))
+        return path
+
+    # ----- 连接 -----
     def phone_info(self):
         return self._core.phone.info()
 
+    def phones(self):
+        return self._core.phone.phones()
+
+    def new_code(self):
+        self._core.phone.new_code()
+
+    def set_paused(self, on):
+        self._core.phone.set_paused(bool(on))
+
+    # ----- 纠错 -----
     def fix_settings(self):
         return self._core.phone.settings()
 
     def set_fix_settings(self, s):
         self._core.phone.set_settings(s)
 
-    def new_code(self):
-        self._core.phone.new_code()
+    def models(self):
+        return self._core.phone.corrector.models()
 
+    def test_correct(self, text):
+        return self._core.phone.corrector.test(text)
+
+    # ----- 设置 -----
+    def set_cfg(self, d):
+        """界面改了设置（词库、命令、软件、通用……）"""
+        c = self._core
+        d = dict(d or {})
+        if "hotkey" in d:
+            hk = valid_hotkey(d["hotkey"])
+            if not hk:
+                return {"ok": False, "msg": "这个键不能单独当快捷键（会影响打字），加上 Ctrl 或 Alt 试试"}
+            d["hotkey"] = hk
+        c.phone.update(d)
+        if "on_top" in d and c.window:
+            c.window.on_top = bool(d["on_top"])
+        if d.get("overlay") is False:
+            c.overlay.post("hide")
+        return {"ok": True}
+
+    def add_current_app(self, style):
+        """给"字会打到"的那个软件定风格"""
+        p = self._core.phone
+        exe = p.fg.get("exe", "")
+        if not exe or style not in smart.STYLE_NAMES:
+            return None
+        st = dict(p.cfg.get("app_styles") or {})
+        st[exe] = style
+        p.update({"app_styles": st})
+        return {"exe": exe, "app": p.fg.get("app", exe)}
+
+    def target(self):
+        return self._core.phone.target()
+
+    def get_autostart(self):
+        return get_autostart()
+
+    def set_autostart(self, on):
+        set_autostart(bool(on))
+        return get_autostart()
+
+    def capture_hotkey(self, on):
+        self._core.hotkey_paused = bool(on)
+
+    def preview_overlay(self):
+        """通用页"试一下悬浮条"：显示一句示例，1 秒多后自己消失"""
+        o = self._core.overlay
+        o.post("partial", "这是悬浮条，说话时会在这里实时显示")
+        threading.Timer(1.5, lambda: o.post("final", "这是悬浮条，说话时会在这里实时显示。")).start()
+
+    # ----- 其他 -----
     def toggle(self):
         self._core.toggle()
 
@@ -330,24 +824,39 @@ class Api:
         return set_clipboard(text or "")
 
     def pin(self, on):
-        self._core.window.on_top = bool(on)
+        self.set_cfg({"on_top": bool(on)})
 
 
 def main():
+    hidden = "--hidden" in sys.argv     # 开机自启时直接缩在托盘里
     core = Core()
-    # 竖屏窗口，默认放在屏幕右侧
-    user32 = ctypes.windll.user32
-    sw, sh = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-    w, h = 400, min(740, sh - 90)
+    cfg = core.phone.cfg
+    sh = user32.GetSystemMetrics(1)
+    w, h = 860, max(520, min(640, sh - 90))
     core.window = webview.create_window(
-        "语音转文字", os.path.join(base_dir(), "ui.html"), js_api=Api(core),
-        width=w, height=h, x=sw - w - 28, y=max(0, (sh - h) // 2 - 20),
-        min_size=(340, 520), background_color="#f4f5f7", text_select=True)
+        APP_TITLE, os.path.join(base_dir(), "ui.html"), js_api=Api(core),
+        width=w, height=h, min_size=(420, 520), background_color="#0a0a0d", text_select=True,
+        hidden=hidden, on_top=bool(cfg.get("on_top")))
+    # 悬浮条：无边框、总在最前、不抢焦点，一开始藏着
+    # 没用 transparent：pywebview 在 Windows 上做透明窗口时，页面加载会调用 Activate() 抢焦点，
+    # 所以改成深色底 + Win11 圆角，看起来一样
+    core.overlay.window = webview.create_window(
+        OVERLAY_TITLE, os.path.join(base_dir(), "overlay.html"),
+        width=Overlay.W, height=Overlay.H, frameless=True, easy_drag=False, on_top=True,
+        focus=False, hidden=True, resizable=False, shadow=True, background_color="#1c1c21",
+        min_size=(200, 40))   # pywebview 默认最小高 100，会把悬浮条撑高
+
+    def on_closing():
+        # 点 × ：设置里开了"缩到托盘"就只是藏起来
+        if not core.quitting and core.tray and core.phone.cfg.get("close_to_tray", True):
+            threading.Thread(target=core.hide_window, daemon=True).start()
+            return False
+        return True
+
     def on_closed():
-        try:
-            core.phone.shutdown()   # 关掉自己开的 Ollama，释放纠错模型占的内存
-        finally:
-            os._exit(0)
+        core.quit()
+
+    core.window.events.closing += on_closing
     core.window.events.closed += on_closed
     icon = os.path.join(base_dir(), "icon.ico")  # 窗口标题栏和任务栏的图标
     try:
