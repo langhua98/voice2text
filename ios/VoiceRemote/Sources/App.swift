@@ -48,6 +48,8 @@ struct ContentView: View {
     @State private var headsetCtl = HeadsetControl()
     @State private var watch = WatchBridge()
     @State private var pausedByFlip = false
+    @State private var island = Island()                // 灵动岛 / 锁屏上的"正在听…"
+    @State private var listenPending = false            // 快捷指令要开始说话，但电脑还没连上：连上马上开始
     @State private var flipToken = 0
     @Environment(\.scenePhase) private var phase
 
@@ -128,17 +130,38 @@ struct ContentView: View {
             Button("取消", role: .cancel) {}
         }
         .onAppear(perform: setup)
-        .onOpenURL { url in   // 用系统相机扫码打开 App
-            stopMic()
-            showScanner = false
-            link.connect(url: url)
+        .onOpenURL { url in
+            switch url.host?.lowercased() {
+            case "listen":            // 锁屏 / 主屏小组件"开始说话"
+                requestListen()
+            case "connect":           // 用系统相机扫码打开 App
+                stopMic()
+                showScanner = false
+                link.connect(url: url)
+            default:                  // 点灵动岛：只是回到 App
+                break
+            }
         }
+        // 快捷指令、操作按钮、轻点背面、控制中心："开始说话"
+        .onReceive(NotificationCenter.default.publisher(for: ListenRequest.note)) { _ in
+            if ListenRequest.take() { requestListen() }
+        }
+        .onReceive(recorder.meter.$level) { v in island.update(level: v) }
+        .onChange(of: currentText) { t in island.update(text: t) }
+        .onChange(of: targetApp + targetTitle) { _ in island.update(target: targetLabel) }
         .onChange(of: phase) { p in
-            if p == .active { link.resume(); checkClipboard() }
+            if p == .active {
+                link.resume()
+                checkClipboard()
+                if ListenRequest.take() { requestListen() }
+            }
             // 进后台苹果不让继续录音；开了耳机模式的话麦克风一直开着，可以在后台接着用
             if p == .background && !headsetCtl.active { stopMic(); endFlipPause() }
         }
-        .onChange(of: micRunning) { _ in updateFlip() }
+        .onChange(of: micRunning) { on in
+            updateFlip()
+            if on { island.start(pc: pcName, target: targetLabel) } else { island.end() }
+        }
         .onChange(of: flipPause) { _ in updateFlip() }
         .onChange(of: headset) { _ in updateHeadset() }
         .onChange(of: link.state) { s in
@@ -149,6 +172,10 @@ struct ContentView: View {
                 checkClipboard()
                 updateHeadset()
                 watch.flush()
+                if listenPending {
+                    listenPending = false
+                    startMic()
+                }
             } else {
                 stopMic()
                 pcCurrent = ""
@@ -227,6 +254,7 @@ struct ContentView: View {
             if pcName.isEmpty { pcName = link.savedName }
         }
         link.autoConnect()
+        if ListenRequest.take() { requestListen() }   // 被快捷指令打开的
         // 刚打开时剪贴板里原有的旧内容不算：只提示打开 App 之后新复制的
         clipSeen = UIPasteboard.general.changeCount
         clipAvailable = false
@@ -862,6 +890,13 @@ struct ContentView: View {
                     Text("按键都收起来，整块屏幕是说话板，不看屏幕也不会按错。撤销、换行、发送、移光标用手势；回车、全选、截屏等用语音命令。")
                 }
                 Section {
+                    Text("• 快捷指令 App 里有「开始说话」：可以设给操作按钮（15 Pro 以后机身侧面那个键），或 设置 → 辅助功能 → 触控 → 轻点背面。\n• 控制中心、锁屏底部的按钮：长按控制中心空白处 → 添加控制 → 搜「语音输入」。\n• 锁屏小组件：长按锁屏 → 自定 → 添加小组件 → 语音输入。\n• 说话时灵动岛和锁屏会显示「正在听…」和这句话。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("更快开始说话")
+                }
+                Section {
                     Toggle("扣下手机暂停，拿起来接着听", isOn: $flipPause)
                     Toggle("捏一下耳机开始/结束说话", isOn: $headset)
                 } header: {
@@ -1097,6 +1132,24 @@ struct ContentView: View {
         history.removeAll()
         finishTyping()
         tailIntact = false
+    }
+
+    // MARK: 更快开始说话
+    private var targetLabel: String {
+        targetTitle.isEmpty ? targetApp : targetApp + " · " + targetTitle
+    }
+
+    /// 快捷指令 / 小组件 / 控制中心："开始说话"（一直听，再点说话板结束）
+    private func requestListen() {
+        guard !micRunning else { return }
+        if link.isConnected {
+            startMic()
+        } else {
+            listenPending = true
+            link.resume()
+            showToast("正在连电脑，连上马上开始听")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { listenPending = false }
+        }
     }
 
     // MARK: 免拿手机

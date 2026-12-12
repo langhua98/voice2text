@@ -3,14 +3,15 @@ name: VoiceRemote
 options:
   bundleIdPrefix: com.voice2text
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "16.2"        # 灵动岛（实时活动）要 16.2
 targets:
   VoiceRemote:
     type: application
     platform: iOS
-    sources: [Sources]
+    sources: [Sources, Shared]
     dependencies:
       - target: VoiceRemoteWatch       # Apple Watch App，装 iPhone App 时一起装到手表上
+      - target: VoiceRemoteWidgets     # 锁屏/控制中心按钮、灵动岛
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.voice2text.remote   # 改成你自己账号下的 Bundle ID
@@ -34,6 +35,26 @@ targets:
           - CFBundleURLName: com.voice2text.remote
             CFBundleURLSchemes: [v2t]
         UIBackgroundModes: [audio]      # 耳机模式：App 在后台也能捏耳机说话
+        NSSupportsLiveActivities: true  # 灵动岛
+        NSSupportsLiveActivitiesFrequentUpdates: true
+  VoiceRemoteWidgets:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"           # 控制中心按钮要 iOS 18
+    sources: [Widgets, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.voice2text.remote.widgets
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Widgets/Info.plist
+      properties:
+        CFBundleDisplayName: 语音输入
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
   VoiceRemoteWatch:
     type: application
     platform: watchOS
