@@ -537,6 +537,13 @@ struct ContentView: View {
                 .onChange(of: typing) { _ in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("end", anchor: .bottom) }
                 }
+                // 下面多了 / 少了剪贴板那一栏：记录跟着滚到底，最后一句不被压住
+                .onChange(of: clipAvailable) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+                    }
+                }
+                .onChange(of: geo.size.height) { _ in proxy.scrollTo("end", anchor: .bottom) }
             }
         }
     }
@@ -678,26 +685,58 @@ struct ContentView: View {
     /// 手机剪贴板有新内容：点一下直接打到电脑上
     private var clipChip: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 10) {
+            if clipText.isEmpty {
+                // 读不到内容（iOS 没允许读剪贴板）：用苹果自带的粘贴按钮，点它不会弹「允许粘贴」
                 Image(systemName: "doc.on.clipboard")
                     .font(.system(size: S(14), weight: .semibold))
                     .foregroundStyle(Palette.fg)
                     .frame(width: 28, height: 28)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fg.opacity(0.1)))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(clipText.isEmpty ? "剪贴板" : "剪贴板 · 点一下打到电脑上")
-                        .font(.system(size: S(10), weight: .semibold))
-                        .foregroundStyle(Palette.sec)
-                    Text(clipText.isEmpty ? "点一下打到电脑上" : clipText)
-                        .font(.system(size: S(14), weight: .medium))
+                    Text("剪贴板有新复制的字")
+                        .font(.system(size: S(13), weight: .semibold))
                         .foregroundStyle(Palette.fg)
+                    Text("想直接看到内容：设置 → 语音输入 → 从其他 App 粘贴 → 允许")
+                        .font(.system(size: S(10)))
+                        .foregroundStyle(Palette.sec)
                         .lineLimit(2)
-                        .truncationMode(.tail)
                 }
                 Spacer(minLength: 0)
+                PasteButton(payloadType: String.self) { items in
+                    let t = items.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    DispatchQueue.main.async {
+                        dismissClip()
+                        guard !t.isEmpty else { showToast("剪贴板是空的"); return }
+                        stopMic()
+                        sendText(t)
+                    }
+                }
+                .labelStyle(.titleAndIcon)
+                .buttonBorderShape(.capsule)
+                .tint(Palette.blue)
+                .fixedSize()
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: "doc.on.clipboard")
+                        .font(.system(size: S(14), weight: .semibold))
+                        .foregroundStyle(Palette.fg)
+                        .frame(width: 28, height: 28)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fg.opacity(0.1)))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("剪贴板 · 点一下打到电脑上")
+                            .font(.system(size: S(10), weight: .semibold))
+                            .foregroundStyle(Palette.sec)
+                        Text(clipText)
+                            .font(.system(size: S(14), weight: .medium))
+                            .foregroundStyle(Palette.fg)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { pasteClipboard() }
             }
-            .contentShape(Rectangle())
-            .onTapGesture { pasteClipboard() }
 
             Button { dismissClip() } label: {
                 Image(systemName: "xmark")
@@ -710,7 +749,7 @@ struct ContentView: View {
         .padding(.leading, 12)
         .padding(.trailing, 6)
         .frame(minHeight: 44)
-        .padding(.vertical, clipText.isEmpty ? 0 : 4)
+        .padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Palette.fg.opacity(0.06)))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
