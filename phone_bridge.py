@@ -23,6 +23,8 @@
     S X <命令>\t<说的话>              执行了语音命令（undo 要手机自己删上一句）
     S A on|off|setup                 电脑的身份：on 管理员；off 普通（手机能直接切）；setup 普通（要先在电脑上点一次"是"）
     S T <说明>                       给手机弹一个提示（不是出错）
+    S H ip,ip,...                    电脑所有地址（局域网 + Tailscale），手机记下来，在外面也能连
+    S I <base64 JPEG>                整个屏幕的截图（手机发 SHOT 要的）
     S V <版本号>                     电脑端版本（代码提交次数），连上就发；手机比一比谁旧
     S X snipdone\t                   框选截图结束了（截完 / Esc / 点了别处），手机的"退出截屏"变回"截屏"
     S R <原句>\t<新句>\t<说的话>      语音改字："把 A 改成 B" 改好了
@@ -30,6 +32,7 @@
   手机 -> 电脑（补充）
     L <原句>\t<改后>                  你在手机上改了上一句，电脑从里面学词
     CFG style 0|1                     按软件自动调整标点 关/开
+    SHOT                             截整个屏幕发到手机（正在框选截图的先退出）
     VER <版本号>                      手机 App 版本，连上就发（老 App 不发 = 版本 0）
     CFG admin 0|1                     电脑切到普通 / 管理员身份（会重开电脑端，手机自动重连）
 手机通过扫电脑窗口里的二维码（v2t://connect?h=IP,IP&p=端口&c=配对码&n=电脑名）拿到连接信息。
@@ -318,6 +321,30 @@ def lan_ips():
     return ips
 
 
+def tailscale_ips():
+    """Tailscale 的地址（100.x.x.x）：手机在外面（不在同一个 WiFi）也能通过它连到电脑"""
+    exe = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")
+    if not os.path.exists(exe):
+        return []
+    try:
+        import subprocess
+        r = subprocess.run([exe, "ip", "-4"], capture_output=True, text=True, timeout=4, creationflags=0x08000000)
+        return [x.strip() for x in r.stdout.split() if x.strip().startswith("100.")]
+    except Exception:
+        return []
+
+
+_ts_cache = {"t": 0, "ips": []}
+
+
+def all_ips():
+    """手机要试的地址：局域网的排前面（在家快），Tailscale 的排最后（在外面用）"""
+    if time.time() - _ts_cache["t"] > 30:
+        _ts_cache["ips"], _ts_cache["t"] = tailscale_ips(), time.time()
+    ips = [ip for ip in lan_ips() if not ip.startswith("100.")]
+    return ips + [ip for ip in _ts_cache["ips"] if ip not in ips]
+
+
 def qr_svg(text):
     """手机扫的二维码。深色码、白底，深色界面里也好扫"""
     try:
@@ -601,6 +628,28 @@ class PhoneBridge:
 
         threading.Thread(target=run, daemon=True).start()
 
+    def _send_screen(self, conn):
+        """手机要看电脑屏幕：正在框选截图的先退出，截整个屏幕（鼠标所在那块）发给手机"""
+        def run():
+            if smart.snipping():
+                self.snip_epoch = getattr(self, "snip_epoch", 0) + 1   # 不用等截图框了
+                self.typer.key("escape")
+                for _ in range(12):
+                    time.sleep(0.1)
+                    if not smart.snipping():
+                        break
+                time.sleep(0.25)                                       # 等遮罩的淡出动画完
+                self._send(conn, "S X snipdone\t")
+            data = smart.grab_screen()
+            if not data:
+                self._send(conn, "S T 截不了电脑屏幕")
+                return
+            import base64
+            self._send(conn, "S I " + base64.b64encode(data).decode("ascii"))
+            self.on_event("command", "截屏发到手机")
+
+        threading.Thread(target=run, daemon=True).start()
+
     def _edit_last(self, conn, a, b, spoken):
         """把上一句里的 a 换成 b：电脑上只退格改动的部分，再补上新字"""
         got = self.region.replace_last(a, b)      # 电脑识别：上一句可能还在等纠错，直接在里面改
@@ -731,7 +780,7 @@ class PhoneBridge:
         self.on_event("info", self.info())
 
     def info(self):
-        ips = lan_ips()
+        ips = all_ips()
         url = "v2t://connect?" + urllib.parse.urlencode(
             {"h": ",".join(ips), "p": PORT, "c": self.code, "n": socket.gethostname()}, safe=",")
         return {"code": self.code, "ips": ips, "port": PORT, "url": url, "qr": qr_svg(url),
@@ -747,10 +796,10 @@ class PhoneBridge:
 
     def _watch_ips(self):
         # 换了 WiFi、IP 变了：二维码跟着更新，手机重新扫就能连
-        last = lan_ips()
+        last = all_ips()
         while True:
             time.sleep(5)
-            ips = lan_ips()
+            ips = all_ips()
             if ips != last:
                 last = ips
                 self.on_event("info", self.info())
@@ -805,6 +854,7 @@ class PhoneBridge:
             self._send_where(conn)
             self._send(conn, "S A " + self.admin_state())
             self._send(conn, "S V %d" % VERSION)
+            self._send(conn, "S H " + ",".join(all_ips()))   # 电脑所有地址（含 Tailscale）：手机记下，出门也能连
             # 手机 3 秒内没报版本：是加版本号之前的老 App，当作版本 0
             threading.Timer(3, lambda c=conn: self._phone_version(c, None)).start()
             self.corrector.warm()   # 模型闲置被释放了的话，趁手机刚连上先加载回来
@@ -921,6 +971,8 @@ class PhoneBridge:
                         msg = self.on_admin(v.strip() == "1")
                         if msg:
                             self._send(conn, "S T " + _escape(msg))
+                elif cmd == "SHOT":
+                    self._send_screen(conn)
                 elif cmd == "VER":
                     self._phone_version(conn, arg.strip())
                 elif cmd == "PING":

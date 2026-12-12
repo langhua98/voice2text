@@ -55,6 +55,7 @@ final class Link: ObservableObject {
         case adminState(String)                      // S A：电脑身份 on / off / setup
         case tip(String)                             // S T：电脑发来的提示（不是出错）
         case pcVersion(Int)                          // S V：电脑端版本号（代码提交次数）
+        case screen(Data)                            // S I：电脑整个屏幕的截图（JPEG）
     }
 
     /// 收到电脑识别的消息（主线程）
@@ -62,6 +63,16 @@ final class Link: ObservableObject {
 
     static let defaultPort: UInt16 = 47890
     static let unreachable = "连不上电脑，确认手机和电脑在同一个 WiFi"
+    static let unreachableOut = "连不上电脑：在外面要打开手机上的 Tailscale"
+
+    /// Tailscale 的地址（100.64.0.0/10）：不在同一个 WiFi 也能连
+    static func isTailscale(_ h: String) -> Bool {
+        let p = h.split(separator: ".").compactMap { Int($0) }
+        return p.count == 4 && p[0] == 100 && (64...127).contains(p[1])
+    }
+
+    /// 这台电脑有没有 Tailscale 地址（有的话出门也能连）
+    var hasRemote: Bool { target?.hosts.contains(where: Link.isTailscale) ?? false }
 
     @Published var state: State = .idle
     /// 来回一趟要多久（秒），PING 到 PONG；nil = 还不知道。顶部信号点用
@@ -166,6 +177,10 @@ final class Link: ObservableObject {
     private func start(_ t: Target) {
         stopScan()
         close()
+        // 连着 WiFi：先试局域网地址（快）；没连 WiFi（在外面用流量）：先试 Tailscale 地址
+        var t = t
+        let ts = t.hosts.filter(Link.isTailscale), lan = t.hosts.filter { !Link.isTailscale($0) }
+        t.hosts = Link.wifiAddress() == nil ? ts + lan : lan + ts
         target = t
         fromScan = []
         wantConnected = true
@@ -183,7 +198,7 @@ final class Link: ObservableObject {
             tcp.noDelay = true
             tcp.enableKeepalive = true
             tcp.keepaliveIdle = 5
-            tcp.connectionTimeout = 3
+            tcp.connectionTimeout = Link.isTailscale(host) ? 8 : 3   // 走 Tailscale 第一次打通慢一点
         }
         let c = NWConnection(to: .hostPort(host: NWEndpoint.Host(host), port: port), using: params)
         c.stateUpdateHandler = { [weak self, weak c] st in
@@ -199,13 +214,13 @@ final class Link: ObservableObject {
             }
         }
         conn = c
-        // 3 秒内没收到 OK 就换下一个 IP
+        // 3 秒内没收到 OK 就换下一个 IP（Tailscale 等 8 秒）
         let w = DispatchWorkItem { [weak self, weak c] in
             guard let self, let c, c === self.conn, !self.isConnected else { return }
             self.attemptFailed()
         }
         attemptTimeout = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (Link.isTailscale(host) ? 8 : 3), execute: w)
         c.start(queue: .main)
     }
 
@@ -223,8 +238,13 @@ final class Link: ObservableObject {
             startScan()
             return
         }
-        if !scanning { state = .failed(Link.unreachable) }
+        if !scanning { state = .failed(unreachableText) }
         scheduleRetry()
+    }
+
+    /// 连不上时的提示：没连 WiFi 而电脑有 Tailscale 地址，提示打开 Tailscale
+    private var unreachableText: String {
+        hasRemote && Link.wifiAddress() == nil ? Link.unreachableOut : Link.unreachable
     }
 
     /// 连上之后断了：从头重连
@@ -272,7 +292,7 @@ final class Link: ObservableObject {
     private func startScan() {
         guard let t = target, let me = Link.wifiAddress(),
               let port = NWEndpoint.Port(rawValue: t.port) else {
-            state = .failed(Link.unreachable)
+            state = .failed(unreachableText)
             scheduleRetry()
             return
         }
@@ -295,7 +315,7 @@ final class Link: ObservableObject {
             guard wantConnected, var t2 = target else { return }
             let fresh = found.filter { !t2.hosts.contains($0) }
             if fresh.isEmpty {
-                state = .failed(Link.unreachable)
+                state = .failed(unreachableText)
                 scheduleRetry()
                 return
             }
@@ -367,7 +387,7 @@ final class Link: ObservableObject {
     }
 
     private func receive(on c: NWConnection) {
-        c.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, done, err in
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
             guard let self, c === self.conn else { return }
             if let data { self.lastRx = Date(); self.buffer.append(data); self.readLines() }
             guard c === self.conn else { return }   // readLines 里可能已经关掉了
@@ -401,7 +421,8 @@ final class Link: ObservableObject {
                     let h = t.hosts[hostIndex]
                     t.hosts.removeAll { $0 == h || fromScan.contains($0) }
                     t.hosts.insert(h, at: 0)
-                    t.hosts = Array(t.hosts.prefix(6))
+                    let ts = t.hosts.filter { Link.isTailscale($0) && $0 != h }
+                    t.hosts = Array(t.hosts.filter { !ts.contains($0) }.prefix(6)) + ts   // Tailscale 地址一直留着
                     if !name.isEmpty { t.name = name }
                     hostIndex = 0
                     fromScan = []
@@ -473,6 +494,19 @@ final class Link: ObservableObject {
             onMessage(.adminState(String(rest).trimmingCharacters(in: .whitespaces)))
         case "T":
             onMessage(.tip(Link.unescape(String(rest))))
+        case "H":
+            // 电脑的所有地址（含 Tailscale）：记下来，不用重新扫码，出门也能连
+            let got = String(rest).split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            if var t = target, !got.isEmpty {
+                let add = got.filter { !t.hosts.contains($0) }
+                if !add.isEmpty {
+                    t.hosts += add
+                    target = t
+                    save(t)
+                }
+            }
+        case "I":
+            if let d = Data(base64Encoded: String(rest).trimmingCharacters(in: .whitespaces)) { onMessage(.screen(d)) }
         case "V":
             onMessage(.pcVersion(Int(String(rest).trimmingCharacters(in: .whitespaces)) ?? 0))
         case "F", "C":
@@ -512,6 +546,9 @@ final class Link: ObservableObject {
     func setAutoStyle(_ on: Bool) { send("CFG style " + (on ? "1" : "0")) }
     /// 电脑切到管理员 / 普通身份（电脑端会重开，连接断一下再自动连回来）
     func setAdmin(_ on: Bool) { send("CFG admin " + (on ? "1" : "0")) }
+
+    /// 要电脑整个屏幕的截图（电脑回 S I）
+    func requestScreen() { send("SHOT") }
 
     private func send(_ line: String) {
         guard isConnected else { return }

@@ -127,6 +127,8 @@ _user32.GetGUIThreadInfo.argtypes = [wt.DWORD, ctypes.c_void_p]
 _user32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.c_void_p]
 _user32.MonitorFromWindow.argtypes = [wt.HWND, wt.DWORD]
 _user32.GetMonitorInfoW.argtypes = [wt.HANDLE, ctypes.c_void_p]
+_user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+_user32.SetThreadDpiAwarenessContext.argtypes = [ctypes.c_void_p]
 
 
 def snipping():
@@ -433,3 +435,48 @@ def safe_vertical(key):
     if key == "down" and box[3] - c[3] < line * 1.3:    # 下面放不下一整行：已经在最后一行
         return "end"
     return key
+
+
+# ---------- 截整个屏幕发到手机 ----------
+def grab_screen(max_side=1800, quality=68):
+    """鼠标所在的那块屏幕截下来，压成 JPEG 返回 bytes（截不了返回 None）"""
+    try:
+        from PIL import ImageGrab
+        import io
+    except ImportError:
+        return None
+    try:
+        old = _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))   # 按真实像素算屏幕范围
+    except Exception:
+        old = None
+    try:
+        pt = wt.POINT()
+        _user32.GetCursorPos(ctypes.byref(pt))
+        _user32.MonitorFromPoint.restype = wt.HANDLE
+        _user32.MonitorFromPoint.argtypes = [wt.POINT, wt.DWORD]
+        mon = _user32.MonitorFromPoint(pt, 2)
+
+        class MI(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+        mi = MI(); mi.cbSize = ctypes.sizeof(MI)
+        if mon and _user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+            m = mi.rcMonitor
+            img = ImageGrab.grab(bbox=(m.left, m.top, m.right, m.bottom), all_screens=True)
+        else:
+            img = ImageGrab.grab()
+    except Exception:
+        return None
+    finally:
+        if old:
+            try:
+                _user32.SetThreadDpiAwarenessContext(ctypes.c_void_p(old))
+            except Exception:
+                pass
+    img = img.convert("RGB")
+    w, h = img.size
+    k = max(w, h) / max_side
+    if k > 1:
+        img = img.resize((round(w / k), round(h / k)))
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality, optimize=True)
+    return buf.getvalue()

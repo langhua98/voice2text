@@ -34,6 +34,7 @@ targets:
         NSSpeechRecognitionUsageDescription: 需要语音识别把你说的话变成文字。
         NSLocalNetworkUsageDescription: 需要访问局域网，找到并连接你的电脑。
         NSCameraUsageDescription: 扫电脑上的二维码来连接。
+        NSPhotoLibraryAddUsageDescription: 把电脑屏幕的截图存到相册。
         CFBundleURLTypes:
           - CFBundleURLName: com.voice2text.remote
             CFBundleURLSchemes: [v2t]

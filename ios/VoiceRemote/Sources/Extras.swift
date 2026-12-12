@@ -10,6 +10,7 @@ func S(_ size: CGFloat) -> CGFloat {
 enum KeyAction: String, CaseIterable {
     case undo, snip, backspace, enter, newline, space, tab, escape
     case copy, paste, cut, selectall, save, pcundo, redo, delete, home, end
+    case screen     // 看电脑屏幕：截整个屏幕发到手机
 
     static let defaultTop: [KeyAction] = [.undo, .snip, .backspace, .enter]
     static let defaultSide: [KeyAction] = [.copy, .paste]
@@ -34,6 +35,7 @@ enum KeyAction: String, CaseIterable {
         case .delete: return "删除"
         case .home: return "行首"
         case .end: return "行尾"
+        case .screen: return "看屏幕"
         }
     }
 
@@ -57,6 +59,7 @@ enum KeyAction: String, CaseIterable {
         case .delete: return "delete.forward"
         case .home: return "arrow.left.to.line"
         case .end: return "arrow.right.to.line.compact"
+        case .screen: return "display"
         }
     }
 
@@ -72,6 +75,7 @@ enum KeyAction: String, CaseIterable {
         case .redo: return "Ctrl Y"
         case .undo: return "删上一句"
         case .newline: return "不发送"
+        case .screen: return "发到手机"
         default: return ""
         }
     }
@@ -267,5 +271,124 @@ struct ScanIllustration: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("在电脑上的语音转文字窗口，点右上角的手机图标，会出来一个二维码")
+    }
+}
+
+
+// MARK: - 看电脑屏幕（截整个屏幕发到手机）
+struct ScreenViewer: View {
+    let image: UIImage
+    let time: Date
+    let loading: Bool
+    var onRefresh: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var saved = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+            ZoomImage(image: image).ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Text("电脑屏幕 · " + time.formatted(date: .omitted, time: .standard))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(Capsule().fill(.black.opacity(0.55)))
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark").font(.system(size: 17, weight: .bold)).foregroundStyle(.white)
+                            .frame(width: 40, height: 40).background(Circle().fill(.black.opacity(0.55)))
+                    }
+                    .accessibilityLabel("关闭")
+                }
+                .padding(.horizontal, 14)
+                Spacer()
+                HStack(spacing: 12) {
+                    bar(loading ? "截图中…" : "再截一张", "arrow.clockwise") { onRefresh() }
+                        .disabled(loading)
+                    bar(saved ? "已存好" : "存到相册", saved ? "checkmark" : "square.and.arrow.down") {
+                        UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                        saved = true
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    }
+                    ShareLink(item: Image(uiImage: image), preview: SharePreview("电脑屏幕", image: Image(uiImage: image))) {
+                        label("转发", "square.and.arrow.up")
+                    }
+                }
+                .padding(.bottom, 12)
+            }
+        }
+        .onChange(of: time) { _ in saved = false }
+    }
+
+    private func bar(_ t: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { label(t, icon) }
+    }
+
+    private func label(_ t: String, _ icon: String) -> some View {
+        Label(t, systemImage: icon)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 16).padding(.vertical, 11)
+            .background(Capsule().fill(.black.opacity(0.6)))
+            .overlay(Capsule().stroke(.white.opacity(0.18)))
+    }
+}
+
+/// 能两指放大、双击放大的图片
+struct ZoomImage: UIViewRepresentable {
+    let image: UIImage
+
+    func makeUIView(context: Context) -> UIScrollView {
+        let sv = UIScrollView()
+        sv.delegate = context.coordinator
+        sv.maximumZoomScale = 6
+        sv.minimumZoomScale = 1
+        sv.showsVerticalScrollIndicator = false
+        sv.showsHorizontalScrollIndicator = false
+        sv.backgroundColor = .black
+        sv.contentInsetAdjustmentBehavior = .never
+        let iv = UIImageView(image: image)
+        iv.contentMode = .scaleAspectFit
+        iv.isUserInteractionEnabled = true
+        sv.addSubview(iv)
+        context.coordinator.iv = iv
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTap(_:)))
+        tap.numberOfTapsRequired = 2
+        sv.addGestureRecognizer(tap)
+        return sv
+    }
+
+    func updateUIView(_ sv: UIScrollView, context: Context) {
+        guard let iv = context.coordinator.iv else { return }
+        if iv.image !== image { iv.image = image; sv.zoomScale = 1 }
+        DispatchQueue.main.async { context.coordinator.layout(sv) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        weak var iv: UIImageView?
+
+        func layout(_ sv: UIScrollView) {
+            guard let iv, sv.zoomScale == 1, sv.bounds.width > 0 else { return }
+            iv.frame = sv.bounds
+            sv.contentSize = sv.bounds.size
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? { iv }
+
+        @objc func doubleTap(_ g: UITapGestureRecognizer) {
+            guard let sv = g.view as? UIScrollView else { return }
+            if sv.zoomScale > 1 {
+                sv.setZoomScale(1, animated: true)
+            } else {
+                let p = g.location(in: iv)
+                let s: CGFloat = 3
+                let w = sv.bounds.width / s, h = sv.bounds.height / s
+                sv.zoom(to: CGRect(x: p.x - w / 2, y: p.y - h / 2, width: w, height: h), animated: true)
+            }
+        }
     }
 }

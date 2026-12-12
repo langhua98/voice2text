@@ -78,6 +78,10 @@ struct ContentView: View {
     @State private var targetAdmin = false              // 前台是管理员窗口，电脑现在是普通身份：打不进去
     @State private var pcAdmin = ""                     // 电脑身份：on 管理员 / off 普通（能直接切）/ setup 普通（要先在电脑上点一次"是"）
     @State private var adminSwitching = false
+    @State private var screenImage: UIImage?            // 电脑屏幕截图（看屏幕）
+    @State private var screenTime = Date()
+    @State private var showScreen = false
+    @State private var shotLoading = false
     @State private var pcVersion: Int?                  // 电脑端版本号；连上 3 秒没报 = 老电脑端（0）
     @State private var everConnected = false            // 这次打开后连上过：断线时留在说话页显示「连接中…」
     @State private var showSettings = false
@@ -146,6 +150,11 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: toast)
         .sheet(isPresented: $showSettings) { settingsView }
+        .fullScreenCover(isPresented: $showScreen) {
+            if let img = screenImage {
+                ScreenViewer(image: img, time: screenTime, loading: shotLoading) { requestScreen() }
+            }
+        }
         .sheet(isPresented: $showPhrases) {
             PhrasesSheet(phrases: phrasesBinding) { t in
                 guard link.isConnected else { showToast("电脑还没连上"); return }
@@ -388,6 +397,7 @@ struct ContentView: View {
                     targetLine
                 }
                 if link.isConnected && targetAdmin { adminChip }
+                if link.isConnected && snipping { snipChip }
                 if link.isConnected, let v = pcVersion, v != Link.appVersion { versionChip(v) } else if !link.isConnected, let why = offlineReason {
                     Text(why)
                         .font(.system(size: S(11.5), weight: .medium))
@@ -428,6 +438,7 @@ struct ContentView: View {
     private var offlineReason: String? {
         if case let .failed(why) = link.state {
             if why == Link.unreachable { return "电脑没开，或者手机和电脑不在同一个 WiFi" }
+            if why == Link.unreachableOut { return "在外面：打开手机上的 Tailscale 才能连电脑" }
             return why
         }
         return nil
@@ -473,6 +484,35 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .disabled(adminSwitching)
         .accessibilityLabel("这个窗口是管理员权限，打不进去。点一下让电脑切到管理员身份")
+    }
+
+    /// 正在框选截图：人不在电脑前的话，直接截整个屏幕发到手机看
+    private var snipChip: some View {
+        Button { requestScreen() } label: {
+            HStack(spacing: 4) {
+                Image(systemName: shotLoading ? "hourglass" : "iphone.and.arrow.forward")
+                Text(shotLoading ? "正在截电脑屏幕…" : "不在电脑前？截整个屏幕发到手机")
+            }
+            .font(.system(size: S(11.5), weight: .semibold))
+            .foregroundStyle(Palette.fg)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(Palette.fg.opacity(0.14)))
+        }
+        .buttonStyle(.plain)
+        .disabled(shotLoading)
+    }
+
+    /// 看电脑屏幕：电脑截整个屏幕（正在框选截图的先退出）发过来
+    private func requestScreen() {
+        guard link.isConnected, !shotLoading else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        shotLoading = true
+        link.requestScreen()
+        if !showScreen { showToast("正在截电脑屏幕…") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
+            if shotLoading { shotLoading = false; showToast("电脑没发截图过来") }
+        }
     }
 
     /// 手机和电脑版本对不上：告诉你哪边旧了
@@ -1005,6 +1045,7 @@ struct ContentView: View {
         switch a {
         case .undo: undo()
         case .snip: toggleSnip()
+        case .screen: requestScreen()
         default: pressKey(a.pcKey)
         }
     }
@@ -1546,6 +1587,14 @@ struct ContentView: View {
             showToast(t)
         case .pcVersion(let v):
             pcVersion = v
+        case .screen(let d):
+            shotLoading = false
+            if let img = UIImage(data: d) {
+                screenImage = img
+                screenTime = Date()
+                snipping = false
+                showScreen = true
+            }
         case .target(let app, let title, let style):
             if app != targetApp && !targetApp.isEmpty {
                 UISelectionFeedbackGenerator().selectionChanged()   // 换了软件：轻轻震一下
