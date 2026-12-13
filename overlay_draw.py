@@ -221,7 +221,7 @@ def draw(st, s):
     W, H = max(1, round(w * s)), max(1, round(h * s))
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    r = 14 * s
+    r = 8 * s   # 和 Win11 系统圆角一样大（8 像素），毛玻璃和画的框才贴得严
     d.rounded_rectangle((0, 0, W - 1, H - 1), radius=r, fill=P["bg"], outline=P["edge"], width=max(1, round(s)))
     if mode == "drag":
         _dashed_round(d, W, H, r, P["blue"], s)

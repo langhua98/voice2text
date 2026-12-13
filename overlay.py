@@ -76,6 +76,7 @@ class GlassWindow:
         self.pos = (0, 0)
         self.alpha = 0
         self._bits = None              # 当前这张图（预乘过透明度的 BGRA）
+        self.dwm_round = False         # 系统圆角可用（Win11）
         self._ready = threading.Event()
         threading.Thread(target=self._loop, daemon=True).start()
         self._ready.wait(5)
@@ -102,6 +103,16 @@ class GlassWindow:
             user32.SetWindowCompositionAttribute(self.hwnd, ctypes.byref(d))
         except Exception:
             pass
+        # Win11：让系统把窗口（连同毛玻璃）裁成圆角，边缘是平滑的。
+        # 以前用 SetWindowRgn 裁：毛玻璃不认，四个角还露出方块，而且边缘有锯齿
+        try:
+            dwm = ctypes.windll.dwmapi
+            v = ctypes.c_int(2)                                          # DWMWCP_ROUND（系统圆角，8 像素）
+            self.dwm_round = dwm.DwmSetWindowAttribute(W.HWND(self.hwnd), 33, ctypes.byref(v), 4) == 0
+            none = ctypes.c_uint(0xFFFFFFFE)                             # 不要系统描边，图里自己画了
+            dwm.DwmSetWindowAttribute(W.HWND(self.hwnd), 34, ctypes.byref(none), 4)
+        except Exception:
+            self.dwm_round = False
 
     @staticmethod
     def _premul(im):
@@ -135,9 +146,10 @@ class GlassWindow:
         with self.lock:
             new_size = im.size
             self._bits = self._premul(im)
-            if new_size != self.size:
-                self.size = new_size
-                # 毛玻璃按整个窗口的方块模糊，四个角要裁成圆的
+            changed = new_size != self.size
+            self.size = new_size
+            if changed and not self.dwm_round:
+                # 老系统（Win10）没有系统圆角：用窗口区域裁四个角
                 d = max(2, int(radius * 2))
                 rgn = gdi32.CreateRoundRectRgn(0, 0, new_size[0] + 1, new_size[1] + 1, d, d)
                 user32.SetWindowRgn(self.hwnd, rgn, True)
@@ -169,7 +181,7 @@ class Overlay:
     关键：它绝不能抢键盘焦点，否则字会打进它自己。窗口带 WS_EX_NOACTIVATE，显示用 SW_SHOWNOACTIVATE。
     出现/消失用整个窗口的透明度做淡入淡出：图先画好再显示，不会先闪一个空方块。"""
     W, H = 320, 64            # 还没画过时估的大小（逻辑像素）
-    RADIUS = 14
+    RADIUS = 8              # 和系统圆角一样
     LINGER = 1.2              # 说完后再停留几秒
     FIX_LINGER = 2.6          # "纠错改了什么"停留几秒
     ALPHA = 255               # 整体不透明度；背景的半透明已经画在图里了
