@@ -42,23 +42,23 @@ enum KeyAction: String, CaseIterable {
     var icon: String {
         switch self {
         case .undo: return "arrow.uturn.backward"
-        case .snip: return "scissors"
+        case .snip: return "camera.viewfinder"           // 框选截图（剪刀留给「剪切」）
         case .backspace: return "delete.backward"
         case .enter: return "return"
-        case .newline: return "text.append"
+        case .newline: return "paragraphsign"            // ¶ 另起一段
         case .space: return "space"
-        case .tab: return "arrow.right.to.line"
+        case .tab: return "arrow.right.to.line.compact"
         case .escape: return "escape"
         case .copy: return "doc.on.doc"
         case .paste: return "doc.on.clipboard"
-        case .cut: return "scissors.badge.ellipsis"
+        case .cut: return "scissors"
         case .selectall: return "selection.pin.in.out"
         case .save: return "square.and.arrow.down"
-        case .pcundo: return "arrow.uturn.left.circle"
-        case .redo: return "arrow.uturn.right.circle"
+        case .pcundo: return "arrow.counterclockwise"     // Ctrl+Z
+        case .redo: return "arrow.clockwise"
         case .delete: return "delete.forward"
         case .home: return "arrow.left.to.line"
-        case .end: return "arrow.right.to.line.compact"
+        case .end: return "arrow.right.to.line"
         case .screen: return "display"
         }
     }
