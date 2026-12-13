@@ -104,10 +104,10 @@ extension ContentView {
     var inputBox: some View {
         let st = boxState
         let color = st == .listening ? Palette.red : st == .sent ? Palette.green : Palette.blue
-        // 不写"待识别 / 识别中"：只看框的颜色（蓝 等你说，红 正在识别，绿 已发送）
+        // 不写"待识别 / 识别中"：只看框的颜色（灰 等你说，红 正在识别，绿 已发送）
         return HStack(spacing: 0) {
             attachButton
-                .padding(.leading, 8)
+                .padding(.leading, 7)
 
             Group {
                 if typing {
@@ -132,24 +132,24 @@ extension ContentView {
 
             Button { typing ? finishTyping() : startTyping() } label: {
                 Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
-                    .font(.system(size: S(18), weight: .medium))
-                    .foregroundStyle(Palette.fg)
-                    .frame(width: 40, height: 40)
+                    .font(.system(size: S(16), weight: .regular))
+                    .foregroundStyle(Palette.fg.opacity(0.85))
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Palette.fg.opacity(0.08)))
             }
-            .buttonStyle(KeyCap(radius: 12))
+            .buttonStyle(PressScale())
             .accessibilityLabel(typing ? "收起键盘" : "打字")
-            .padding(.trailing, 8)
+            .padding(.trailing, 7)
         }
-        .frame(height: st == .ready && !typing ? 44 : 58)
+        .frame(height: st == .ready && !typing ? 52 : 60)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(LinearGradient(colors: [Palette.fg.opacity(0.07), Palette.fg.opacity(0.03)],
-                                     startPoint: .top, endPoint: .bottom)))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(color.opacity(st == .ready ? 0.45 : 0.9), lineWidth: st == .ready ? 1 : 1.5))
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Palette.fg.opacity(0.06)))
+        .overlay(   // 平时一圈淡灰边；说话时变红、发出去变绿
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(st == .ready ? Palette.fg.opacity(0.12) : color.opacity(0.9), lineWidth: st == .ready ? 1 : 1.5))
         .background(
-            RoundedRectangle(cornerRadius: 21, style: .continuous)
+            RoundedRectangle(cornerRadius: 29, style: .continuous)
                 .stroke(color.opacity(st == .ready ? 0 : 0.12), lineWidth: 3)
                 .padding(-2))
         .padding(.horizontal, 16)

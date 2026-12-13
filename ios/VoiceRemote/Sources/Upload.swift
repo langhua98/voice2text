@@ -13,13 +13,10 @@ extension ContentView {
             Button { finishTyping(); showFileImporter = true } label: { Label("文件", systemImage: "folder") }
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: S(19), weight: .semibold))
-                .foregroundStyle(Palette.fg)
-                .frame(width: 40, height: 40)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(LinearGradient(colors: [Palette.keyTop, Palette.keyBottom], startPoint: .top, endPoint: .bottom)))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Palette.fg.opacity(0.12), lineWidth: 1))
+                .font(.system(size: S(17), weight: .regular))
+                .foregroundStyle(Palette.fg.opacity(0.85))
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Palette.fg.opacity(0.08)))
         }
         .disabled(!link.isConnected || upload != nil)
         .accessibilityLabel("发照片或文件到电脑")
