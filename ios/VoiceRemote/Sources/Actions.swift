@@ -297,6 +297,8 @@ extension ContentView {
             showToast(t)
         case .pcVersion(let v):
             pcVersion = v
+        case .phoneLatest(let v):
+            withAnimation(.easeInOut(duration: 0.25)) { phoneLatest = v }
         case .pcClip(let t):
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { pcClip = t }
         case .screen(let d):

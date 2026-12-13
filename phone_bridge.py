@@ -27,6 +27,7 @@
     S I <base64 JPEG>                整个屏幕的截图（手机发 SHOT 要的）
     S B <文字>                       电脑上刚复制的文字（手机剪贴板那一栏显示，点一下复制到手机）
     S V <版本号>                     电脑端版本（代码提交次数），连上就发；只用来显示，不一样也能用
+    S U <版本号>                     最新手机安装包的版本；手机比它旧就在顶部轻轻提示（可以点掉）
     S X snipdone\t                   框选截图结束了（截完 / Esc / 点了别处），手机的"退出截屏"变回"截屏"
     S R <原句>\t<新句>\t<说的话>      语音改字："把 A 改成 B" 改好了
     S L <词>                          从你的改动里记住了这个词
@@ -899,6 +900,7 @@ class PhoneBridge:
             self._send_where(conn)
             self._send(conn, "S A " + self.admin_state())
             self._send(conn, "S V %d" % VERSION)
+            self._send(conn, "S U %d" % PHONE_LATEST)   # 最新手机安装包的版本：手机比它旧就在顶部提示一下
             self._send(conn, "S H " + ",".join(all_ips()))   # 电脑所有地址（含 Tailscale）：手机记下，出门也能连
             # 手机 3 秒内没报版本：是加版本号之前的老 App，当作版本 0
             threading.Timer(3, lambda c=conn: self._phone_version(c, None)).start()

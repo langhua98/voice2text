@@ -56,6 +56,7 @@ final class Link: ObservableObject {
         case tip(String)                             // S T：电脑发来的提示（不是出错）
         case pcVersion(Int)                          // S V：电脑端版本号（代码提交次数）
         case pcClip(String)                          // S B：电脑上刚复制的文字
+        case phoneLatest(Int)                        // S U：最新手机安装包的版本号
         case screen(Data)                            // S I：电脑整个屏幕的截图（JPEG）
     }
 
@@ -513,6 +514,8 @@ final class Link: ObservableObject {
             if let d = Data(base64Encoded: String(rest).trimmingCharacters(in: .whitespaces)) { onMessage(.screen(d)) }
         case "B":
             onMessage(.pcClip(Link.unescape(String(rest))))
+        case "U":
+            if let v = Int(String(rest).trimmingCharacters(in: .whitespaces)) { onMessage(.phoneLatest(v)) }
         case "V":
             onMessage(.pcVersion(Int(String(rest).trimmingCharacters(in: .whitespaces)) ?? 0))
         case "F", "C":

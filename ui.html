@@ -478,12 +478,7 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
     <section class="page" id="p-gen">
       <h1>通用</h1>
       <div class="sub" id="verInfo">&nbsp;</div>
-      <div class="card hidden" id="verCard">
-        <div class="set">
-          <div class="t"><b>手机有新安装包</b><span id="verText">装不装都能用，装了才有新功能</span></div>
-          <button class="btn sm" id="verGet">下载</button>
-        </div>
-      </div>
+
       <div class="card">
         <div class="set">
           <div class="t"><b>开机自动启动</b><span>开机后直接缩在右下角托盘里，不弹窗口</span></div>
@@ -932,15 +927,11 @@ $('autostart').onchange = async () => {
   const on = await api().set_autostart($('autostart').checked);
   $('autostart').checked = on; toast(on ? '开机会自动启动（缩在托盘里）' : '已关闭开机自启');
 };
-// ---------- 版本：两边各管各的，不一样也能用；只在通用页轻轻提一句手机有新安装包 ----------
-const IPA_URL = 'https://github.com/langhua98/voice2text/releases/latest/download/VoiceRemote-unsigned.ipa';
+// ---------- 版本：两边各管各的，不一样也能用（手机有新安装包时，手机顶部自己会提示）----------
 function drawVersion(v) {
   if (!v) return;
   $('verInfo').textContent = '电脑端版本 ' + v.pc + (v.phone != null ? '　·　手机 App 版本 ' + (v.phone || '太旧，没有版本号') : '');
-  $('verCard').classList.toggle('hidden', v.old !== 'phone');
-  if (v.old === 'phone') $('verText').textContent = '最新是 ' + v.latest + '，手机上是 ' + (v.phone || '老版本') + '。装不装都能用，装了才有新功能';
 }
-$('verGet').onclick = () => api() && api().open_url(IPA_URL);
 $('admin').onchange = async () => {
   if (!api()) return;
   const want = $('admin').checked;

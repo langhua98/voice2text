@@ -83,7 +83,9 @@ extension ContentView {
                 }
                 if link.isConnected && targetAdmin { adminChip }
                 if link.isConnected && snipping { snipChip }
-                if !link.isConnected, let why = offlineReason {   // 版本不一样不提示：两边各管各的，照样能用
+                if link.isConnected, let v = phoneLatest, v > Link.appVersion, v != dismissedUpdate {
+                    updateChip(v)   // 有新的手机安装包：轻轻提一句，可以点掉（不装也照样能用）
+                } else if !link.isConnected, let why = offlineReason {
                     Text(why)
                         .font(.system(size: S(11.5), weight: .medium))
                         .foregroundStyle(Color.orange.opacity(0.95))
@@ -257,6 +259,38 @@ extension ContentView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
             if shotLoading { shotLoading = false; showToast("电脑没发截图过来") }
         }
+    }
+
+    /// 有新的手机安装包：点文字说怎么装，点 × 不再提示这个版本
+    func updateChip(_ v: Int) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                showToast("在电脑上下载最新安装包，用 Sideloadly 签名装到手机")
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles")
+                    Text("有新安装包（\(v)）· 装了才有新功能")
+                }
+            }
+            .buttonStyle(.plain)
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { dismissedUpdate = v }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: S(9), weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("不再提示这个版本")
+        }
+        .font(.system(size: S(11.5), weight: .semibold))
+        .foregroundStyle(Palette.blue)
+        .padding(.leading, 9)
+        .padding(.trailing, 4)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(Palette.blue.opacity(0.14)))
+        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 
     func switchAdmin(_ on: Bool) {
