@@ -52,6 +52,7 @@ import time
 import urllib.parse
 
 import input_watch
+import launcher
 import smart
 from phone_asr import AudioSession, Corrector, Region
 import file_recv
@@ -320,6 +321,12 @@ def save_config(cfg):
     os.replace(tmp, path)
 
 
+def _mins(m):
+    """分钟数 -> 「35 分钟」/「2 小时 5 分钟」"""
+    m = int(m or 0)
+    return "%d 分钟" % m if m < 60 else ("%d 小时" % (m // 60) + (" %d 分钟" % (m % 60) if m % 60 else ""))
+
+
 def _escape(s):
     return s.replace("\\", "\\\\").replace("\r", "").replace("\n", "\\n")
 
@@ -397,6 +404,8 @@ class PhoneBridge:
 
     def __init__(self, on_event, engine_getter=lambda: None):
         self.on_event = on_event
+        self.stats_getter = None       # 主程序填：history.stats（「说话统计」命令用）
+        launcher.warm()                # 先在后台读好开始菜单里的软件，说「打开 ××」时不用等
         self.engine_getter = engine_getter     # 电脑上的 SenseVoice（手机只收音时用）
         self.admin_state = lambda: "on"        # 电脑是不是管理员身份：on / off（手机能直接切）/ setup（要先在电脑上点一次）
         self.on_admin = None                   # 手机要切管理员身份：on_admin(True/False) -> 给手机的说明
@@ -603,6 +612,14 @@ class PhoneBridge:
             self._do_cmd(conn, cmd, text)
             self.on_event("partial", "")
             return True
+        app = smart.open_command(text)
+        if app:
+            target = launcher.find(app)
+            if target:                         # 电脑上找不到这个软件：当普通的一句话打出去
+                clear_partial()
+                self._open_app(conn, target, text)
+                self.on_event("partial", "")
+                return True
         ed = smart.edit_command(text)
         if ed:
             clear_partial()
@@ -624,14 +641,41 @@ class PhoneBridge:
             self.region.reset()
             self._switch_window()
             name = "switch"
+        if kind == "stats":
+            name = "stats"
         self._forget_last()
         label = "newline" if cmd[0] == "newline" else name
         # 手机认不得的命令名会原样显示，所以新命令直接发中文名（不用等手机更新）
-        shown = smart.LABELS[label] if label == "switch" else label
+        shown = smart.LABELS[label] if label in ("switch", "stats") else label
+        if label == "stats":
+            shown = self._stats_text() or shown
         self._send(conn, "S X %s\t%s" % (shown, _escape(spoken)))
         if name == "screenshot":
             self._watch_snip(conn)
-        self.on_event("command", smart.LABELS.get(label, label))
+        self.on_event("command", shown if label == "stats" else smart.LABELS.get(label, label))
+
+    def _stats_text(self):
+        """「说话统计」：今天说了多少字、省了多少分钟（一句话，悬浮条和手机上都放得下）"""
+        if not self.stats_getter:
+            return None
+        try:
+            st = self.stats_getter()
+        except Exception:
+            return None
+        t, w = st["today"], st["week"]
+        return "今天 %d 字 · 省 %s · 这周 %d 字" % (t["chars"], _mins(t["saved_min"]), w["chars"])
+
+    def _open_app(self, conn, target, spoken):
+        """「打开 ××」：开着就切过去，没开就启动"""
+        self.region.reset()
+        self._forget_last()
+        kind, _, name = target
+        ok = launcher.run(target)
+        shown = ("切到 " if kind == "switch" else "打开 ") + name
+        if not ok:
+            shown += "（没切过去）"
+        self._send(conn, "S X %s\t%s" % (shown, _escape(spoken)))
+        self.on_event("command", shown)
 
     def _switch_window(self):
         """说「切换窗口」：切到上一个用过的窗口。8 秒内接着说、中间没自己点别的窗口，

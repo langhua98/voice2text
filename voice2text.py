@@ -87,6 +87,7 @@ class Core:
         self.tray = None
         self.history = History()
         self.phone = PhoneBridge(self.on_phone, lambda: self.engine)
+        self.phone.stats_getter = self.history.stats
         self.phone.admin_state = admin_state
         self.phone.on_admin = lambda on: self.switch_admin(on)["msg"]
         self.overlay = Overlay(self)
@@ -418,7 +419,7 @@ class Api:
             "info": p.info(), "target": p.target(), "phones": p.phones(), "paused": p.paused,
             "llm": p.corrector.status if p.cfg["correct"] else "已关闭",
             "commands": [{"say": k, "kind": v[0], "name": v[1],
-                          "label": smart.LABELS.get("newline" if v[0] == "newline" else v[1], v[1])}
+                          "label": smart.LABELS.get("newline" if v[0] == "newline" else (v[1] or v[0]), v[1])}
                          for k, v in smart.COMMANDS.items()],
             "apps": apps, "styles": smart.STYLE_NAMES, "autostart": get_autostart(),
             "admin": bool(p.cfg.get("admin")), "is_admin": smart.is_admin(),

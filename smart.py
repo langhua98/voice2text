@@ -235,10 +235,14 @@ COMMANDS = {
     "切换窗口": ("switch", ""), "切换一下窗口": ("switch", ""), "换个窗口": ("switch", ""),
     "换一个窗口": ("switch", ""), "换窗口": ("switch", ""), "切窗口": ("switch", ""),
     "切一下窗口": ("switch", ""), "下一个窗口": ("switch", ""), "切换下窗口": ("switch", ""),
+    # 说话统计：悬浮条和手机上显示今天说了多少字
+    "说话统计": ("stats", ""), "今天说了多少字": ("stats", ""), "今天说了多少": ("stats", ""),
+    "统计一下": ("stats", ""), "看看统计": ("stats", ""), "我今天说了多少字": ("stats", ""),
 }
 LABELS = {"enter": "回车", "space": "空格", "backspace": "退格", "tab": "Tab", "selectall": "全选",
           "copy": "复制", "paste": "粘贴", "cut": "剪切", "save": "保存", "screenshot": "截屏",
-          "escape": "Esc", "newline": "换行", "undo": "删掉上一句", "switch": "切换窗口"}
+          "escape": "Esc", "newline": "换行", "undo": "删掉上一句", "switch": "切换窗口",
+          "stats": "说话统计", "open": "打开软件"}
 _PUNCT = r"[\s，。！？、,.!?~～…·；;：:\"'“”‘’]"
 _PREFIX = re.compile(r"^(请)?(帮我)?(按一下|按下|按|点一下|点|再)?")
 
@@ -275,11 +279,25 @@ def phrase(text):
 def maybe_command(partial):
     """正在说的这句像是命令的开头：先别打出来，免得"回车"两个字闪一下又被删掉"""
     t = _bare(partial)
+    if t and len(t) <= 10 and re.match(r"^(请)?(帮我)?(打开|启动|切到|切换到)", t):
+        return True                        # 「打开浏览器」这类：等说完再看是不是命令
     if not t or len(t) > 6:
         return False
     t2 = re.sub(r"(一下|吧)$", "", _PREFIX.sub("", t))
     keys = [k for k in COMMANDS if k not in DISABLED]
     return any(k.startswith(t2) or k.startswith(t) for k in keys) if t2 else True
+
+
+_OPEN = re.compile(r"^(?:请)?(?:帮我)?(?:打开一下|开一下|打开|启动|切换到|切到)(.{1,12}?)(?:一下|吧)?$")
+
+
+def open_command(text):
+    """"打开浏览器""打开微信" -> 要打开的名字，否则 None（找不找得到这个软件由 launcher 判断）"""
+    if "打开软件" in DISABLED:
+        return None
+    t = re.sub(r"[\s，。！？、,!?~～…；;：:\"'“”‘’]", "", (text or "").strip())
+    m = _OPEN.match(t)
+    return m.group(1) if m else None
 
 
 _EDIT = re.compile(r"^(?:请)?(?:帮我)?把(.+?)(?:改成|换成|替换成|改为|换为|改作)(.+?)$")

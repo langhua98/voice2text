@@ -181,6 +181,11 @@ select { padding-right: 6px; }
 }
 .stats b { color: var(--text); font-size: 15px; font-variant-numeric: tabular-nums; margin-right: 2px; }
 .stats .fx b { color: var(--yellow); }
+.stats { align-items: center; }
+.stats .spark { display: inline-flex; align-items: flex-end; gap: 3px; height: 22px; }
+.stats .spark i { width: 6px; border-radius: 2px; background: var(--faint); opacity: .55; }
+.stats .spark i.now { opacity: 1; }
+.stats .spark i.now { background: var(--blue); }
 #recPage { display: none; flex-direction: column; height: 100%; }
 #recPage.on { display: flex; }
 .list { flex: 1; min-height: 120px; }
@@ -630,10 +635,16 @@ function drawLlm(s) {
 // ---------- 记录 ----------
 function drawStats(st) {
   if (!st) return;
-  const t = st.today;
+  const t = st.today, w = st.week || t, a = st.all, days = st.last7 || [];
+  // 省下的打字时间：按普通人打中文每分钟 40 字算
+  const mins = m => m < 60 ? '<b>' + m + '</b>分钟' : '<b>' + Math.floor(m / 60) + '</b>小时' + (m % 60 ? '<b>' + (m % 60) + '</b>分' : '');
+  const max = Math.max(1, ...days.map(d => d.chars));
+  const bars = days.map((d, i) => '<i title="' + d.day.slice(5).replace('-', '月') + '日：' + d.chars + ' 字" style="height:' +
+    Math.max(2, Math.round(d.chars / max * 22)) + 'px"' + (i === days.length - 1 ? ' class="now"' : '') + '></i>').join('');
   $('stats').innerHTML = '<span>今天</span><span><b>' + t.chars + '</b>字</span><span><b>' + t.lines + '</b>句</span>' +
-    '<span class="fx">AI 纠正 <b>' + t.fixed + '</b>处</span><span>相当于打字 <b>' + t.saved_min + '</b>分钟</span>' +
-    '<span class="grow"></span><span>一共 ' + st.all.lines + ' 句</span>';
+    '<span class="fx">AI 纠正 <b>' + t.fixed + '</b>处</span><span>省下打字 ' + mins(t.saved_min) + '</span>' +
+    '<span class="grow"></span><span>这周 ' + w.chars + ' 字 · 省 ' + mins(w.saved_min) + '</span>' +
+    '<span>一共 ' + a.chars + ' 字</span>' + (days.length ? '<span class="spark" title="最近 7 天每天说的字数">' + bars + '</span>' : '');
 }
 function drawDays(days) {
   const sel = $('day'), cur = S.day;

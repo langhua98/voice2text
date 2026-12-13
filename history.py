@@ -138,7 +138,16 @@ class History:
                     "fixed": sum(1 for x in xs if x.get("orig")),
                     "saved_min": round(chars / CHARS_PER_MIN_TYPING)}
 
-        return {"today": calc([x for x in items if _day(x["t"]) == today]), "all": calc(items)}
+        now = time.time()
+        lt = time.localtime(now)
+        week0 = now - (lt.tm_wday * 86400 + lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec)   # 这周一 0 点
+        last7 = []                                       # 最近 7 天每天多少字（画小柱子）
+        for d in range(6, -1, -1):
+            day = _day(now - d * 86400)
+            last7.append({"day": day, "chars": sum(len(x["text"]) for x in items if _day(x["t"]) == day)})
+        return {"today": calc([x for x in items if _day(x["t"]) == today]),
+                "week": calc([x for x in items if x["t"] >= week0]),
+                "all": calc(items), "last7": last7}
 
 
 def _day(t):
