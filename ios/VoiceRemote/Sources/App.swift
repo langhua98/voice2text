@@ -146,6 +146,7 @@ struct ContentView: View {
             Palette.bg.ignoresSafeArea()
             if showTalk { talkView } else { connectView }
             if Demo.on && Demo.shot == "icons" { IconGallery() }   // 截图用：候选图标对比
+            if Demo.on && Demo.shot == "styles" { StyleGallery() }  // 截图用：按键画法对比
         }
         .overlay(alignment: .top) {
             if let toast {

@@ -86,6 +86,8 @@ jobs:
           shot 18-keys-b -demo -appearance dark -keysTop "save,pcundo,redo,delete" -keysSide "home,end"
           shot 20-icons -demo -appearance dark -shot icons
           shot 21-icons-light -demo -appearance light -shot icons
+          shot 22-styles -demo -appearance dark -shot styles
+          shot 23-styles-light -demo -appearance light -shot styles
           shot 19-keys-c -demo -appearance light -keysTop "screen,undo,snip,enter" -keysSide "copy,paste"
           ls -la shots
 

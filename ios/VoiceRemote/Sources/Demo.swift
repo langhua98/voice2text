@@ -90,3 +90,94 @@ struct IconGallery: View {
         }
     }
 }
+
+/// 截图用：同样三个键（复制、粘贴、全选）换 5 种完全不同的画法（-shot styles）
+struct StyleGallery: View {
+    private let names = ["复制", "粘贴", "全选"]
+
+    var body: some View {
+        ZStack {
+            Palette.bg.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 18) {
+                row("A  纯文字") { i in
+                    Text(names[i]).font(.system(size: 22, weight: .bold)).foregroundStyle(Palette.fg)
+                }
+                row("B  快捷键") { i in
+                    VStack(spacing: 5) {
+                        Text(["Ctrl C", "Ctrl V", "Ctrl A"][i])
+                            .font(.system(size: 19, weight: .bold, design: .rounded))
+                            .foregroundStyle(Palette.fg)
+                        Text(names[i]).font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.fg.opacity(0.6))
+                    }
+                }
+                row("C  彩色图标") { i in
+                    VStack(spacing: 5) {
+                        Image(systemName: ["square.on.square", "list.clipboard", "character.textbox"][i])
+                            .font(.system(size: 25, weight: .semibold))
+                            .foregroundStyle([Palette.blue, Palette.green, Color.orange][i])
+                        Text(names[i]).font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.fg.opacity(0.7))
+                    }
+                }
+                row("D  彩色圆底") { i in
+                    VStack(spacing: 6) {
+                        Image(systemName: ["square.on.square.fill", "list.clipboard.fill", "character.textbox"][i])
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Circle().fill([Palette.blue, Palette.green, Color.orange][i].gradient))
+                        Text(names[i]).font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.fg.opacity(0.7))
+                    }
+                }
+                row("E  自己画的") { i in
+                    VStack(spacing: 6) {
+                        drawn(i).frame(width: 34, height: 34)
+                        Text(names[i]).font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.fg.opacity(0.7))
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func row<V: View>(_ title: String, @ViewBuilder _ face: @escaping (Int) -> V) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 15, weight: .bold)).foregroundStyle(Palette.fg.opacity(0.8))
+            HStack(spacing: 10) {
+                ForEach(0..<3, id: \.self) { i in
+                    Button {} label: { face(i).frame(maxWidth: .infinity).frame(height: 76) }
+                        .buttonStyle(KeyCap(radius: 20))
+                }
+            }
+        }
+    }
+
+    /// 自己画：复制 = 后面一张空的、前面一张蓝的；粘贴 = 一张纸往下落进框里；全选 = 虚线框把几行字全框住
+    @ViewBuilder private func drawn(_ i: Int) -> some View {
+        let r = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        switch i {
+        case 0:
+            ZStack {
+                r.strokeBorder(Palette.fg.opacity(0.75), lineWidth: 2.2).frame(width: 22, height: 22).offset(x: -5, y: -5)
+                r.fill(Palette.blue.gradient).frame(width: 22, height: 22).offset(x: 5, y: 5)
+            }
+        case 1:
+            ZStack(alignment: .bottom) {
+                r.strokeBorder(Palette.fg.opacity(0.75), lineWidth: 2.2).frame(width: 30, height: 20)
+                VStack(spacing: 1) {
+                    Image(systemName: "arrow.down").font(.system(size: 13, weight: .heavy)).foregroundStyle(Palette.green)
+                    r.fill(Palette.green.gradient).frame(width: 18, height: 10)
+                }
+                .padding(.bottom, 4)
+            }
+        default:
+            ZStack {
+                r.strokeBorder(Palette.fg.opacity(0.75), style: StrokeStyle(lineWidth: 2, dash: [3.5, 2.5])).frame(width: 32, height: 28)
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach([18.0, 14, 16], id: \.self) { w in
+                        Capsule().fill(Color.orange).frame(width: w, height: 3.5)
+                    }
+                }
+            }
+        }
+    }
+}
