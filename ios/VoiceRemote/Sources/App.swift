@@ -128,7 +128,6 @@ struct ContentView: View {
     @State var clipReadCount = -1               // 这次的剪贴板已经读过了，别反复读（每读一次 iOS 可能问一次）
     @AppStorage("clipPreview") var clipPreview = true
     @State var phoneLatest: Int?                // 最新手机安装包的版本号（电脑告诉的）
-    @AppStorage("dismissedUpdate") var dismissedUpdate = 0   // 点掉过的新版本提示（同一个版本不再提示）
     @State var pcClip = ""                      // 电脑上刚复制的文字（S B），显示在剪贴板那一栏
     // 发照片、文件给电脑
     @State var showPhotoPicker = false
