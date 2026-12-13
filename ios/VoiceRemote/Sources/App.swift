@@ -24,6 +24,7 @@ struct Line: Identifiable, Codable, Equatable {
     var orig: String? = nil    // 纠错前的样子（点开对比用）
     var count: Int? = nil      // 连着说了几遍一样的（显示 ×2）
     var kind: String? = nil    // 不是说的话：clip 手机剪贴板发的 / pcclip 从电脑复制来的 / photo 照片 / file 文件
+    var img: String? = nil     // 照片：缩略图文件名（存在 Documents/sent 里）
 }
 
 /// 配色：颜色只用来表示状态，按钮都是石墨灰

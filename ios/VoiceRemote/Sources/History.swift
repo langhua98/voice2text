@@ -114,12 +114,24 @@ extension ContentView {
         let fade = max(0.5, 1.0 - Double(age) * 0.1)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if let k = line.kind { kindTag(k) }
-                Text(line.text)
-                    .font(.system(size: S(isLast ? 16 : 15), weight: isLast ? .medium : .regular))
-                    .foregroundStyle(Palette.fg.opacity(sel ? 1 : fade * (isLast ? 1 : 0.82)))
-                    .lineSpacing(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                if line.kind == "photo", let im = ContentView.thumb(line.img) {
+                    // 发出去的照片：直接显示图片
+                    Image(uiImage: im)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 220, maxHeight: 240, alignment: .leading)
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Palette.fg.opacity(0.1), lineWidth: 1))
+                        .opacity(sel ? 1 : max(0.7, fade))
+                        .accessibilityLabel("发到电脑的照片")
+                } else {
+                    if let k = line.kind { kindTag(k) }
+                    Text(line.text)
+                        .font(.system(size: S(isLast ? 16 : 15), weight: isLast ? .medium : .regular))
+                        .foregroundStyle(Palette.fg.opacity(sel ? 1 : fade * (isLast ? 1 : 0.82)))
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let n = line.count, n > 1 {
                     Text("×\(n)")
                         .font(.system(size: S(11), weight: .bold))
@@ -179,8 +191,10 @@ extension ContentView {
             if isLast && tailIntact {
                 Button { beginEdit(line) } label: { Label("修改（电脑上跟着改）", systemImage: "pencil") }
             }
-            Button { sendText(line.text) } label: { Label("再发一次到电脑", systemImage: "arrow.up.circle") }
-            Button { addPhrase(line.text) } label: { Label("加入常用短语", systemImage: "text.bubble") }
+            if line.kind != "photo" && line.kind != "file" {
+                Button { sendText(line.text) } label: { Label("再发一次到电脑", systemImage: "arrow.up.circle") }
+                Button { addPhrase(line.text) } label: { Label("加入常用短语", systemImage: "text.bubble") }
+            }
             Button(role: .destructive) { history.removeAll { $0.id == line.id } } label: {
                 Label("从记录里删掉", systemImage: "trash")
             }

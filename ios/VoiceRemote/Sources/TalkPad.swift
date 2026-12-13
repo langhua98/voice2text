@@ -100,25 +100,16 @@ extension ContentView {
         .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
-    /// 输入框：左上角状态小字 + 这句话；键盘按钮在框里靠右
+    /// 输入框：左边「+」发照片文件，中间是正在说的这句，右边键盘按钮；状态只看框的颜色
     var inputBox: some View {
         let st = boxState
         let color = st == .listening ? Palette.red : st == .sent ? Palette.green : Palette.blue
-        let label = st == .listening ? "识别中" : st == .sent ? "已发送" : "待识别"
-        return ZStack(alignment: .trailing) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Circle().fill(color).frame(width: 7, height: 7)
-                    Text(label)
-                        .font(.system(size: S(10), weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundStyle(color)
-                    if st == .ready && !typing {
-                        Text("点这里打字")
-                            .font(.system(size: S(12)))
-                            .foregroundStyle(Palette.sec)
-                    }
-                }
+        // 不写"待识别 / 识别中"：只看框的颜色（蓝 等你说，红 正在识别，绿 已发送）
+        return HStack(spacing: 0) {
+            attachButton
+                .padding(.leading, 8)
+
+            Group {
                 if typing {
                     LiveField(text: $draft,
                               onCommit: { t in syncDraft(t) },
@@ -126,7 +117,7 @@ extension ContentView {
                               onEnd: { finishTyping() })
                         .frame(height: 24)
                 } else if st == .ready {
-                    EmptyView()    // 平时只占一行，说话时才展开显示这句话
+                    Color.clear.frame(height: 1)   // 平时空着，点一下打字
                 } else {
                     FadeText(text: boxText, color: Palette.fg)
                         .font(.system(size: S(17), weight: .semibold))
@@ -134,14 +125,11 @@ extension ContentView {
                         .truncationMode(.head)   // 太长时显示最后说的部分
                 }
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 106)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: typing ? .leading : .center)
             .contentShape(Rectangle())
             .onTapGesture { if !typing { startTyping() } }
 
-            HStack(spacing: 8) {
-            attachButton
             Button { typing ? finishTyping() : startTyping() } label: {
                 Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
                     .font(.system(size: S(18), weight: .medium))
@@ -150,7 +138,6 @@ extension ContentView {
             }
             .buttonStyle(KeyCap(radius: 12))
             .accessibilityLabel(typing ? "收起键盘" : "打字")
-            }
             .padding(.trailing, 8)
         }
         .frame(height: st == .ready && !typing ? 44 : 58)
@@ -160,7 +147,7 @@ extension ContentView {
                                      startPoint: .top, endPoint: .bottom)))
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(color.opacity(st == .ready ? 0.35 : 0.5), lineWidth: 1))
+                .strokeBorder(color.opacity(st == .ready ? 0.45 : 0.9), lineWidth: st == .ready ? 1 : 1.5))
         .background(
             RoundedRectangle(cornerRadius: 21, style: .continuous)
                 .stroke(color.opacity(st == .ready ? 0 : 0.12), lineWidth: 3)

@@ -117,7 +117,13 @@ extension ContentView {
     // MARK: 小工具
     func select(_ line: Line) {
         finishTyping()
-        copy(line.text, "已复制")
+        if line.kind == "photo", let im = ContentView.thumb(line.img) {   // 照片：点一下复制图片
+            UIPasteboard.general.image = im
+            clipSeen = UIPasteboard.general.changeCount
+            showToast("已复制图片")
+        } else {
+            copy(line.text, "已复制")
+        }
         selectedID = line.id
         let id = line.id
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if selectedID == id { selectedID = nil } }
@@ -173,6 +179,7 @@ extension ContentView {
 
     func clearHistory() {
         history.removeAll()
+        try? FileManager.default.removeItem(at: ContentView.thumbDir)   // 照片缩略图一起删
         finishTyping()
         tailIntact = false
     }

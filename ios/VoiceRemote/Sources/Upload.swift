@@ -49,9 +49,10 @@ extension ContentView {
                 showToast("这张照片读不出来")
                 continue
             }
-            let data = UIImage(data: raw)?.jpegData(compressionQuality: 0.9) ?? raw
+            let ui = UIImage(data: raw)
+            let data = ui?.jpegData(compressionQuality: 0.9) ?? raw
             let name = base + (items.count > 1 ? "_\(i + 1)" : "") + ".jpg"
-            await sendOne(name: name, data: data, kind: "photo")
+            await sendOne(name: name, data: data, kind: "photo", img: ui.flatMap(ContentView.saveThumb))
         }
     }
 
@@ -69,7 +70,7 @@ extension ContentView {
 
     /// 发一个，等它发完再发下一个（进度条显示在输入框上面）
     @MainActor
-    func sendOne(name: String, data: Data, kind: String) async {
+    func sendOne(name: String, data: Data, kind: String, img: String? = nil) async {
         guard data.count <= 200 * 1024 * 1024 else { showToast("文件太大了（最大 200MB）"); return }
         upload = (name, 0)
         let done: Bool = await withCheckedContinuation { cont in
@@ -83,7 +84,7 @@ extension ContentView {
         upload = nil
         if done {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            appendLine(Line(text: name, kind: kind))
+            appendLine(Line(text: name, kind: kind, img: img))
         } else {
             showToast("电脑没连上，没发出去")
         }
@@ -112,6 +113,35 @@ extension ContentView {
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    // MARK: 照片缩略图（聊天记录里显示）
+    static var thumbDir: URL {
+        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("sent")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+
+    /// 缩到最长边 720 存成 JPEG，返回文件名
+    static func saveThumb(_ im: UIImage) -> String? {
+        let side: CGFloat = 720
+        let k = min(1, side / max(im.size.width, im.size.height))
+        let size = CGSize(width: im.size.width * k, height: im.size.height * k)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        let small = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in im.draw(in: CGRect(origin: .zero, size: size)) }
+        guard let d = small.jpegData(compressionQuality: 0.8) else { return nil }
+        let name = UUID().uuidString + ".jpg"
+        return (try? d.write(to: thumbDir.appendingPathComponent(name))) != nil ? name : nil
+    }
+
+    private static let thumbCache = NSCache<NSString, UIImage>()
+    static func thumb(_ name: String?) -> UIImage? {
+        guard let name else { return nil }
+        if let im = thumbCache.object(forKey: name as NSString) { return im }
+        guard let im = UIImage(contentsOfFile: thumbDir.appendingPathComponent(name).path) else { return nil }
+        thumbCache.setObject(im, forKey: name as NSString)
+        return im
     }
 
     // MARK: 电脑上复制的文字
