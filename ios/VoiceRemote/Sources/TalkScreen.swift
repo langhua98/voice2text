@@ -72,18 +72,8 @@ extension ContentView {
             .accessibilityLabel("设置")
 
             Spacer()
-            VStack(spacing: 2) {
-                HStack(spacing: 7) {
-                    if link.isConnected {
-                        signalDot
-                    } else {
-                        ProgressView().tint(Palette.fg).scaleEffect(0.8)
-                    }
-                    Text(titleText)
-                }
-                .font(.system(size: S(17), weight: .semibold))
-                .foregroundStyle(Palette.fg)
-                .animation(.easeInOut(duration: 0.15), value: titleText)
+            VStack(spacing: 4) {
+                titlePill
                 if link.isConnected && !targetApp.isEmpty {
                     targetLine
                 }
@@ -111,6 +101,48 @@ extension ContentView {
         .padding(.horizontal, 16)
         .padding(.top, 4)
         .frame(height: 56)
+    }
+
+    /// 顶部胶囊：信号点 · 电脑名字（或正在听…）· 走的哪条线（家里 Wi‑Fi / 在外面）
+    var titlePill: some View {
+        HStack(spacing: 7) {
+            if link.isConnected {
+                signalDot
+            } else {
+                ProgressView().tint(Palette.fg).scaleEffect(0.7).frame(width: 14, height: 14)
+            }
+            Text(titleText)
+                .font(.system(size: S(16), weight: .semibold))
+                .foregroundStyle(Palette.fg)
+                .contentTransition(.interpolate)
+            if link.isConnected {
+                routeTag
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, link.isConnected ? 5 : 12)
+        .frame(height: 34)
+        .background(Capsule().fill(Palette.fg.opacity(0.07)))
+        .overlay(Capsule().strokeBorder(Palette.fg.opacity(0.1), lineWidth: 1))
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: titleText)
+        .animation(.easeInOut(duration: 0.2), value: link.isConnected)
+    }
+
+    /// 走的哪条线：家里 = Wi‑Fi 图标；在外面 = 地球图标（蓝色，通过 Tailscale）
+    var routeTag: some View {
+        let out = link.remote
+        let c = out ? Palette.blue : Palette.sec
+        return HStack(spacing: 3) {
+            Image(systemName: out ? "globe.asia.australia.fill" : "wifi")
+                .font(.system(size: S(10), weight: .bold))
+            Text(out ? "在外面" : "Wi‑Fi")
+                .font(.system(size: S(10.5), weight: .semibold))
+        }
+        .foregroundStyle(c)
+        .padding(.horizontal, 7)
+        .frame(height: 24)
+        .background(Capsule().fill(c.opacity(0.14)))
+        .accessibilityLabel(out ? "在外面，通过 Tailscale 连着电脑" : "在家里的 Wi‑Fi 上连着电脑")
     }
 
     /// 信号点：绿 = 很快，黄 = 有点慢，红 = 很慢（来回一趟的时间）

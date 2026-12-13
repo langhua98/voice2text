@@ -391,7 +391,7 @@ extension ContentView {
             history[history.count - 1].t = t1
             return
         }
-        history.append(l)
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) { history.append(l) }
     }
 
     // MARK: 记录存在手机里，下次打开还在（最多留 300 句）

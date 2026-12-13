@@ -4,7 +4,7 @@ import UIKit
 /// 说话板的触摸：一根手指按住说话 / 轻点 / 快速划；两根手指上下左右划移动电脑上的光标。
 /// SwiftUI 的手势分不清几根手指，所以用 UIKit 自己数。
 struct PadTouches: UIViewRepresentable {
-    var onDown: () -> Void                    // 一根手指按下
+    var onDown: (CGPoint) -> Void             // 一根手指按下（按在哪儿，波纹从这里漾开）
     var onUp: (CGSize) -> Void                // 一根手指松开（带移动距离，用来判断划）
     var onTwoFingers: () -> Void              // 第二根手指放上来：进入移光标
     var onTwoFingersEnd: () -> Void           // 两指都松开
@@ -51,7 +51,7 @@ struct PadTouches: UIViewRepresentable {
             } else if let t = touches.first, !tracking, !twoMode {
                 tracking = true
                 start = t.location(in: self)
-                pad?.onDown()
+                pad?.onDown(start)
             }
         }
 

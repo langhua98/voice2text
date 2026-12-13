@@ -13,6 +13,8 @@ final class Speech: ObservableObject {
     var onFinal: (String) -> Void = { _ in }
     var silence: TimeInterval = 1.0
     var preferOnDevice = true          // 手机上离线识别：快、没有次数限制
+    let meter = LevelMeter()           // 音量：说话板的声波和灵动岛跟着跳
+    private var lastMeter = Date.distantPast
 
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
@@ -76,6 +78,7 @@ final class Speech: ObservableObject {
             input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
                 self?.request?.append(buf)
+                self?.measure(buf)
             }
             engine.prepare()
             try engine.start()
@@ -89,8 +92,21 @@ final class Speech: ObservableObject {
         newSegment()
     }
 
+    /// 录音线程里算音量，一秒最多 10 次，和电脑识别时的算法一样
+    private func measure(_ buf: AVAudioPCMBuffer) {
+        let now = Date()
+        guard now.timeIntervalSince(lastMeter) > 0.1, let ch = buf.floatChannelData, buf.frameLength > 0 else { return }
+        lastMeter = now
+        let n = Int(buf.frameLength)
+        var acc: Float = 0
+        for i in 0..<n { let x = ch[0][i]; acc += x * x }
+        let lv = min(1, Double((acc / Float(n)).squareRoot()) * 8)
+        DispatchQueue.main.async { self.meter.level = lv }
+    }
+
     func stop() {
         guard running else { return }
+        meter.level = 0
         running = false
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)

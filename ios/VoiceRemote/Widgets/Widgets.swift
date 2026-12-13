@@ -84,6 +84,18 @@ struct ListenControl: ControlWidget {
 // MARK: 灵动岛 / 锁屏实时活动：正在听…
 struct ListenLiveActivity: Widget {
     private static let red = Color(red: 1, green: 0.27, blue: 0.23)
+    private static let green = Color(red: 0.19, green: 0.82, blue: 0.35)
+
+    /// 说了多久：0:12。系统自己每秒走，不费 App 的电
+    private func clock(_ from: Date) -> some View {
+        Text(timerInterval: from...Date.distantFuture, countsDown: false)
+            .multilineTextAlignment(.center)
+    }
+
+    /// 停了：说了话就是"已发送"，什么都没说就是"已结束"
+    private func endWord(_ s: ListenActivityAttributes.ContentState) -> String {
+        s.text.isEmpty ? "已结束" : "已发送"
+    }
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ListenActivityAttributes.self) { ctx in
@@ -92,7 +104,8 @@ struct ListenLiveActivity: Widget {
                 micBadge(ctx.state.listening)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack {
-                        Text(ctx.state.listening ? "正在听…" : "已结束").font(.headline)
+                        Text(ctx.state.listening ? "正在听…" : endWord(ctx.state)).font(.headline)
+                        if ctx.state.listening { clock(ctx.attributes.start).font(.subheadline.monospacedDigit()).foregroundStyle(Self.red) }
                         Spacer()
                         if !ctx.state.target.isEmpty {
                             Text("→ " + ctx.state.target).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -118,8 +131,15 @@ struct ListenLiveActivity: Widget {
                     LevelBars(level: ctx.state.level, color: Self.red).frame(height: 22).padding(.trailing, 6)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(ctx.state.target.isEmpty ? "正在听…" : "→ " + ctx.state.target)
-                        .font(.caption).lineLimit(1)
+                    VStack(spacing: 1) {
+                        if ctx.state.listening {
+                            clock(ctx.attributes.start).font(.headline.monospacedDigit()).foregroundStyle(Self.red)
+                        } else {
+                            Text(endWord(ctx.state)).font(.headline).foregroundStyle(Self.green)
+                        }
+                        Text(ctx.state.target.isEmpty ? "说的话打到电脑上" : "→ " + ctx.state.target)
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 10) {
@@ -133,7 +153,15 @@ struct ListenLiveActivity: Widget {
             } compactLeading: {
                 Image(systemName: "mic.fill").foregroundStyle(Self.red)
             } compactTrailing: {
-                LevelBars(level: ctx.state.level, color: Self.red).frame(width: 22, height: 14)
+                if ctx.state.listening {
+                    HStack(spacing: 4) {
+                        clock(ctx.attributes.start).font(.caption2.monospacedDigit()).foregroundStyle(Self.red)
+                            .frame(maxWidth: 34)
+                        LevelBars(level: ctx.state.level, color: Self.red).frame(width: 18, height: 14)
+                    }
+                } else {
+                    Image(systemName: "paperplane.fill").foregroundStyle(Self.green)
+                }
             } minimal: {
                 Image(systemName: "mic.fill").foregroundStyle(Self.red)
             }
@@ -155,11 +183,11 @@ struct ListenLiveActivity: Widget {
     }
 
     private func micBadge(_ on: Bool) -> some View {
-        Image(systemName: on ? "mic.fill" : "checkmark")
+        Image(systemName: on ? "mic.fill" : "paperplane.fill")
             .font(.system(size: 18, weight: .bold))
             .foregroundStyle(.white)
             .frame(width: 40, height: 40)
-            .background(Circle().fill(on ? Self.red : Color(red: 0.19, green: 0.82, blue: 0.35)))
+            .background(Circle().fill(on ? Self.red : Self.green))
     }
 }
 

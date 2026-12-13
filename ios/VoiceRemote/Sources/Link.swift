@@ -77,6 +77,8 @@ final class Link: ObservableObject {
     @Published var state: State = .idle
     /// 来回一趟要多久（秒），PING 到 PONG；nil = 还不知道。顶部信号点用
     @Published var rtt: Double?
+    /// 这次连接走的是 Tailscale（在外面）还是家里局域网。顶部胶囊用
+    @Published var remote = false
     private var pingSent: Date?
 
     private var target: Target?
@@ -205,6 +207,7 @@ final class Link: ObservableObject {
             guard let self, let c, c === self.conn else { return }
             switch st {
             case .ready:
+                self.remote = Link.isTailscale(host)
                 self.write("HELLO \(t.code) \(Link.escape(UIDevice.current.name))")
                 self.receive(on: c)
             case .failed, .waiting:

@@ -18,11 +18,13 @@ final class Island {
     private var state = ListenActivityAttributes.ContentState(listening: false, text: "", level: 0, target: "")
     private var lastPush = Date.distantPast
     private var scheduled = false
+    private var lastSaid = ""           // 这次说过的最后一句：结束时显示"已发送"和这句话
 
     func start(pc: String, target: String) {
         guard #available(iOS 16.2, *) else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         endNow()
+        lastSaid = ""
         state = .init(listening: true, text: "", level: 0, target: target)
         activity = try? Activity.request(attributes: ListenActivityAttributes(pc: pc),
                                          content: .init(state: state, staleDate: nil), pushType: nil)
@@ -33,7 +35,7 @@ final class Island {
     func update(text: String? = nil, level: Double? = nil, target: String? = nil) {
         guard activity != nil else { return }
         var s = state
-        if let text { s.text = text }
+        if let text { s.text = text; if !text.isEmpty { lastSaid = text } }
         if let level { s.level = (level * 4).rounded() / 4 }   // 只分 5 档，没变化就不推
         if let target { s.target = target }
         guard s != state else { return }
@@ -57,13 +59,14 @@ final class Island {
         Task { await a.update(.init(state: s, staleDate: nil)) }
     }
 
-    /// 不听了：显示"已结束"一下再消失
+    /// 不听了：显示"已发送"（没说话就是"已结束"）两秒再消失
     func end() {
         guard #available(iOS 16.2, *), let a = activity as? Activity<ListenActivityAttributes> else { return }
         activity = nil
         var s = state
         s.listening = false
         s.level = 0
+        if s.text.isEmpty { s.text = lastSaid }
         Task { await a.end(.init(state: s, staleDate: nil), dismissalPolicy: .after(.now + 2)) }
     }
 

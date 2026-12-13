@@ -43,6 +43,11 @@ extension ContentView {
                         ForEach(Array(history.enumerated()), id: \.element.id) { i, line in
                             if let d = divider(at: i) { timeDivider(d) }
                             historyRow(line, age: history.count - 1 - i)
+                                // 说完的这句从下面的输入框飞上来
+                                .transition(.asymmetric(
+                                    insertion: .offset(y: 70).combined(with: .opacity)
+                                        .combined(with: .scale(scale: 0.94, anchor: .bottomLeading)),
+                                    removal: .opacity))
                         }
                         Color.clear.frame(height: 1).id("end")
                     }

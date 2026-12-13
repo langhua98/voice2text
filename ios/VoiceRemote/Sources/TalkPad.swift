@@ -126,9 +126,8 @@ extension ContentView {
                 } else if st == .ready {
                     EmptyView()    // 平时只占一行，说话时才展开显示这句话
                 } else {
-                    Text(boxText)
+                    FadeText(text: boxText, color: Palette.fg)
                         .font(.system(size: S(17), weight: .semibold))
-                        .foregroundStyle(Palette.fg)
                         .lineLimit(1)
                         .truncationMode(.head)   // 太长时显示最后说的部分
                 }
@@ -173,42 +172,41 @@ extension ContentView {
 
     var talkState: TalkState {
         if micRunning || awaiting { return .listening }
-        if showSent { return .sent }
         return .ready
     }
 
     var boxText: String {
         switch talkState {
         case .listening: return currentText.isEmpty ? "…" : currentText
-        case .sent: return lastSent
-        case .ready: return ""
+        case .sent, .ready: return ""
         }
     }
 
-    /// 说话板：蓝 平时 / 红 在听 / 绿 识别完成
+    /// 现在用的识别方式的音量
+    var liveMeter: LevelMeter { usePC ? recorder.meter : speech.meter }
+
+    /// 说话板：蓝 平时（颜色慢慢流动）/ 红 在听（光晕跟着音量一亮一暗）。说完直接回到蓝色
     var talkPad: some View {
         let st = talkState
         let colors: [Color] = {
             switch st {
-            case .ready: return [Color(red: 0.18, green: 0.55, blue: 1), Color(red: 0.04, green: 0.42, blue: 1), Color(red: 0.29, green: 0.29, blue: 1)]
+            case .ready, .sent: return [Color(red: 0.18, green: 0.55, blue: 1), Color(red: 0.04, green: 0.42, blue: 1), Color(red: 0.29, green: 0.29, blue: 1)]
             case .listening: return [Color(red: 1, green: 0.38, blue: 0.35), Color(red: 1, green: 0.23, blue: 0.19), Color(red: 1, green: 0.18, blue: 0.44)]
-            case .sent: return [Color(red: 0.3, green: 0.88, blue: 0.48), Color(red: 0.19, green: 0.82, blue: 0.35), Color(red: 0.12, green: 0.71, blue: 0.31)]
             }
         }()
-        let glow = st == .listening ? Palette.red : st == .sent ? Palette.green : Palette.blue
+        let glow = st == .listening ? Palette.red : Palette.blue
         let holding = pressStart != nil && !pressWasRunning
         let big: String
         let small: String
         switch st {
-        case .ready: big = "按住说话"; small = "←撤销 →换行 ↑发送 · 两指移光标"
+        case .ready, .sent: big = "按住说话"; small = "←撤销 →换行 ↑发送 · 两指移光标"
         case .listening:
             if awaiting && !micRunning { big = "识别中…"; small = "马上就好" }
             else { big = holding ? "正在听…" : "一直在听"; small = holding ? "松开结束" : "轻点结束 · 扣下手机暂停" }
-        case .sent: big = "识别完成"; small = "已打到电脑上"
         }
         return ZStack {
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            PadFill(colors: colors, radius: 30)
+            PadRipple(point: rippleAt, radius: 30).id(rippleID)
             RoundedRectangle(cornerRadius: 30, style: .continuous)
                 .fill(LinearGradient(stops: [.init(color: Color.white.opacity(0.22), location: 0),
                                              .init(color: Color.white.opacity(0), location: 0.45)],
@@ -218,12 +216,10 @@ extension ContentView {
             VStack(spacing: 6) {
                 Group {
                     switch st {
-                    case .ready:
+                    case .ready, .sent:
                         badge("mic.fill")
                     case .listening:
-                        WaveBars(meter: usePC ? recorder.meter : nil, active: micRunning)
-                    case .sent:
-                        badge("checkmark")
+                        WaveBars(meter: liveMeter, active: micRunning)
                     }
                 }
                 .frame(height: 62)
@@ -246,13 +242,13 @@ extension ContentView {
         .overlay {
             if !seenPadTip && st == .ready { PadTip { seenPadTip = true } }
         }
-        .shadow(color: glow.opacity(0.55), radius: 16, y: 12)
+        .background(PadGlow(meter: liveMeter, color: glow, live: micRunning, radius: 30))
         .scaleEffect(pressStart != nil ? 0.97 : 1)
         .animation(.easeOut(duration: 0.12), value: pressStart != nil)
         .animation(.easeInOut(duration: 0.25), value: st)
         .contentShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
         .overlay(
-            PadTouches(onDown: { padDown() },
+            PadTouches(onDown: { p in rippleAt = p; rippleID += 1; padDown() },
                        onUp: { m in padUp(m) },
                        onTwoFingers: { cursorBegin() },
                        onTwoFingersEnd: { cursorEnd() },

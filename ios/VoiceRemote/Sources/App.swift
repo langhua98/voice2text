@@ -104,6 +104,8 @@ struct ContentView: View {
     // 说话板：按住说话、松开结束；轻点一直听，再点结束
     @State var pressStart: Date?
     @State var pressWasRunning = false
+    @State var rippleAt: CGPoint?                // 手指按下的位置：波纹从这里漾开
+    @State var rippleID = 0
 
     // 历史：点一下选中并复制
     @State var selectedID: UUID?
@@ -191,7 +193,8 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: ListenRequest.stopNote)) { _ in
             if micRunning { stopMic(wait: true) }     // 灵动岛 / 锁屏上点了「结束」
         }
-        .onReceive(recorder.meter.$level) { v in island.update(level: v) }
+        .onReceive(recorder.meter.$level) { v in if usePC { island.update(level: v) } }
+        .onReceive(speech.meter.$level) { v in if !usePC { island.update(level: v) } }
         .onChange(of: currentText) { t in island.update(text: t) }
         .onChange(of: targetApp + targetTitle) { _ in island.update(target: targetLabel) }
         .onChange(of: phase) { p in

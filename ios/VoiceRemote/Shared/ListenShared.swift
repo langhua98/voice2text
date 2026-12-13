@@ -58,4 +58,5 @@ struct ListenActivityAttributes: ActivityAttributes {
     }
 
     var pc: String                // 电脑名
+    var start: Date = Date()      // 开始听的时间：灵动岛上的计时从这里算，系统自己走，不用 App 推
 }
