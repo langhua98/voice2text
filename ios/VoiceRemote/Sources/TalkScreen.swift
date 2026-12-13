@@ -56,6 +56,9 @@ extension ContentView {
             topBar
             historyList
             controls
+                .opacity(link.isConnected ? 1 : 0.5)
+                .saturation(link.isConnected ? 1 : 0.2)
+                .animation(.easeInOut(duration: 0.3), value: link.isConnected)
         }
     }
 
@@ -74,6 +77,7 @@ extension ContentView {
             Spacer()
             VStack(spacing: 4) {
                 titlePill
+                    .modifier(Breathe(on: !link.isConnected))
                 if link.isConnected && !targetApp.isEmpty {
                     targetLine
                 }
@@ -82,7 +86,8 @@ extension ContentView {
                 if link.isConnected, let v = pcVersion, v != Link.appVersion { versionChip(v) } else if !link.isConnected, let why = offlineReason {
                     Text(why)
                         .font(.system(size: S(11.5), weight: .medium))
-                        .foregroundStyle(Palette.red.opacity(0.9))
+                        .foregroundStyle(Color.orange.opacity(0.95))
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
             .lineLimit(1)
@@ -106,14 +111,19 @@ extension ContentView {
     /// 顶部胶囊：信号点 · 电脑名字（或正在听…）· 走的哪条线（家里 Wi‑Fi / 在外面）
     var titlePill: some View {
         HStack(spacing: 7) {
-            if link.isConnected {
+            if justLinked {
+                Image(systemName: "bolt.horizontal.fill")
+                    .font(.system(size: S(12), weight: .bold))
+                    .foregroundStyle(Palette.green)
+                    .transition(.scale.combined(with: .opacity))
+            } else if link.isConnected {
                 signalDot
             } else {
-                ProgressView().tint(Palette.fg).scaleEffect(0.7).frame(width: 14, height: 14)
+                ProgressView().tint(.orange).scaleEffect(0.7).frame(width: 14, height: 14)
             }
             Text(titleText)
                 .font(.system(size: S(16), weight: .semibold))
-                .foregroundStyle(Palette.fg)
+                .foregroundStyle(justLinked ? Palette.green : link.isConnected ? Palette.fg : .orange)
                 .contentTransition(.interpolate)
             if link.isConnected {
                 routeTag
@@ -122,10 +132,20 @@ extension ContentView {
         .padding(.leading, 12)
         .padding(.trailing, link.isConnected ? 5 : 12)
         .frame(height: 34)
-        .background(Capsule().fill(Palette.fg.opacity(0.07)))
-        .overlay(Capsule().strokeBorder(Palette.fg.opacity(0.1), lineWidth: 1))
+        .background(Capsule().fill(pillTint.opacity(pillTint == Palette.fg ? 0.07 : 0.16)))
+        .overlay(Capsule().strokeBorder(pillTint.opacity(pillTint == Palette.fg ? 0.1 : 0.45), lineWidth: 1))
+        .shadow(color: justLinked ? Palette.green.opacity(0.55) : .clear, radius: 10)
+        .scaleEffect(justLinked ? 1.06 : 1)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: titleText)
-        .animation(.easeInOut(duration: 0.2), value: link.isConnected)
+        .animation(.spring(response: 0.4, dampingFraction: 0.6), value: justLinked)
+        .animation(.easeInOut(duration: 0.25), value: link.isConnected)
+    }
+
+    /// 胶囊的颜色：断了 = 橙色，刚连回来 = 绿色，平时 = 默认
+    var pillTint: Color {
+        if !link.isConnected { return .orange }
+        if justLinked { return Palette.green }
+        return Palette.fg
     }
 
     /// 走的哪条线：家里 = Wi‑Fi 图标；在外面 = 地球图标（蓝色，通过 Tailscale）
@@ -162,6 +182,7 @@ extension ContentView {
         if case let .failed(why) = link.state {
             if why == Link.unreachable { return "电脑没开，或者手机和电脑不在同一个 WiFi" }
             if why == Link.unreachableOut { return "在外面：打开手机上的 Tailscale 才能连电脑" }
+            if why.contains("正在重连") { return nil }   // 胶囊上已经写着「正在重连…」
             return why
         }
         return nil
@@ -265,7 +286,8 @@ extension ContentView {
     }
 
     var titleText: String {
-        if !link.isConnected { return "连接中…" }
+        if !link.isConnected { return everConnected ? "正在重连…" : "连接中…" }
+        if justLinked { return "已连上" }
         if micRunning { return "正在听…" }
         if awaiting { return "识别中…" }
         if showSent { return "已发送" }

@@ -153,8 +153,7 @@ extension ContentView {
     }
 
     func pressKey(_ name: String) {
-        if name != "screenshot" { snipping = false }   // 按了别的键：截图已结束或被退出
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if name != "screenshot" { snipping = false }   // 按了别的键：截图已结束或被退出（按下时键帽已经震过了）
         link.key(name)
         tailIntact = false   // 电脑上光标后面多了别的，不能再退格替换上一句
     }

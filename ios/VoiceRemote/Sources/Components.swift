@@ -20,9 +20,17 @@ struct KeyCap: ButtonStyle {
                                        startPoint: .top, endPoint: .bottom), lineWidth: 1))
                     .shadow(color: Color.black.opacity(0.6), radius: 0, x: 0, y: pressed ? 1 : 3)
                     .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: pressed ? 3 : 7))
+            .overlay(   // 按下时键帽上亮一层淡淡的蓝光，像背光键盘
+                shape.fill(Palette.blue.opacity(pressed ? 0.16 : 0))
+                    .overlay(shape.strokeBorder(Palette.blue.opacity(pressed ? 0.5 : 0), lineWidth: 1))
+                    .allowsHitTesting(false))
             .brightness(pressed ? 0.06 : 0)
+            .scaleEffect(pressed ? 0.965 : 1)
             .offset(y: pressed ? 2 : 0)
-            .animation(.easeOut(duration: 0.08), value: pressed)
+            .animation(pressed ? .easeOut(duration: 0.06) : .spring(response: 0.28, dampingFraction: 0.55), value: pressed)
+            .onChange(of: pressed) { down in   // 手指一碰到就震一下（像真键盘按下去的那一下），不用等松手
+                if down { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.7) }
+            }
     }
 }
 
@@ -134,5 +142,24 @@ struct LiveField: UIViewRepresentable {
         }
 
         func textFieldDidEndEditing(_ f: UITextField) { parent.onEnd() }
+    }
+}
+
+/// 断线时顶部胶囊轻轻"呼吸"，一眼就知道在重连
+struct Breathe: ViewModifier {
+    var on: Bool
+    @State private var dim = false
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(on && dim && !still ? 0.55 : 1)
+            .onAppear { if on { start() } }
+            .onChange(of: on) { v in if v { start() } else { withAnimation(.easeOut(duration: 0.2)) { dim = false } } }
+    }
+
+    private func start() {
+        dim = false
+        withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) { dim = true }
     }
 }

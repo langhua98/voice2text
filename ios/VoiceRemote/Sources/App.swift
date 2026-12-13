@@ -83,7 +83,8 @@ struct ContentView: View {
     @State var showScreen = false
     @State var shotLoading = false
     @State var pcVersion: Int?                  // 电脑端版本号；连上 3 秒没报 = 老电脑端（0）
-    @State var everConnected = false            // 这次打开后连上过：断线时留在说话页显示「连接中…」
+    @State var everConnected = false            // 这次打开后连上过：断线时留在说话页显示「正在重连…」
+    @State var justLinked = false               // 断线后刚连回来：顶部胶囊亮一下绿色「已连上」
     @State var showSettings = false
     @State var showScanner = false
     @State var confirmDisconnect = false
@@ -218,6 +219,11 @@ struct ContentView: View {
         .onChange(of: link.state) { s in
             if case let .connected(name) = s {
                 pcName = name
+                if everConnected {   // 断了又连回来
+                    justLinked = true
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { justLinked = false }
+                }
                 everConnected = true
                 link.setAutoStyle(autoStyle)
                 pcVersion = nil

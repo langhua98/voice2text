@@ -7,18 +7,23 @@
 /* 深色为主，和手机 App 一个样子；颜色只用来表示状态：
    蓝 = 空闲/正在说，红 = 正在听，绿 = 已发出/已连接，黄 = 已纠正 */
 :root {
-  --bg: #0a0a0d; --side: #0f0f13; --card: #17171c; --card-2: #1f1f26; --hover: #24242c;
-  --line: #26262e; --text: #f2f2f5; --muted: #8e8e98; --faint: #5c5c66;
+  /* 毛玻璃：底下是慢慢飘的彩色光斑，上面的栏和卡片都是半透明 + 模糊，和说话时的悬浮条一个样子 */
+  --bg: #0b0b10; --side: rgba(22,22,30,.55); --card: rgba(34,34,46,.52); --card-2: rgba(255,255,255,.06); --hover: rgba(255,255,255,.09);
+  --line: rgba(255,255,255,.08); --text: #f2f2f5; --muted: #9a9aa6; --faint: #62626e;
   --blue: #0a84ff; --red: #ff453a; --green: #30d158; --yellow: #ffd60a;
-  --input: #111116; --shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 8px 24px rgba(0,0,0,.25);
+  --input: rgba(0,0,0,.28); --shadow: 0 1px 0 rgba(255,255,255,.06) inset, 0 10px 30px rgba(0,0,0,.28);
+  --glass: blur(28px) saturate(170%); --solid: #1c1c24;
+  --blob1: rgba(10,132,255,.30); --blob2: rgba(140,80,255,.22); --blob3: rgba(48,209,160,.16);
   --qr-bg: #fff;
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f2f2f7; --side: #ebebf0; --card: #ffffff; --card-2: #f4f4f8; --hover: #e9e9ef;
-    --line: #e2e2e8; --text: #1c1c1e; --muted: #6e6e78; --faint: #a4a4ad;
+    --bg: #eef0f6; --side: rgba(255,255,255,.5); --card: rgba(255,255,255,.62); --card-2: rgba(0,0,0,.04); --hover: rgba(0,0,0,.06);
+    --line: rgba(0,0,0,.07); --text: #1c1c1e; --muted: #6a6a74; --faint: #a4a4ad;
     --blue: #007aff; --red: #ff3b30; --green: #28a745; --yellow: #d9a400;
-    --input: #f6f6f9; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 6px 18px rgba(0,0,0,.05);
+    --input: rgba(255,255,255,.7); --shadow: 0 1px 0 rgba(255,255,255,.8) inset, 0 8px 24px rgba(40,50,90,.08);
+    --solid: #ffffff;
+    --blob1: rgba(0,122,255,.20); --blob2: rgba(175,82,222,.16); --blob3: rgba(52,199,150,.14);
   }
 }
 * { box-sizing: border-box; margin: 0; }
@@ -29,6 +34,18 @@ body {
   display: flex; flex-direction: column; overflow: hidden; user-select: none;
   -webkit-font-smoothing: antialiased;
 }
+/* 背景光斑：很慢地飘，玻璃透过去能看到一点颜色 */
+body::before {
+  content: ""; position: fixed; inset: -20%; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(38% 42% at 18% 22%, var(--blob1), transparent 70%),
+    radial-gradient(34% 38% at 82% 30%, var(--blob2), transparent 70%),
+    radial-gradient(40% 40% at 55% 88%, var(--blob3), transparent 70%);
+  filter: blur(30px); animation: drift 40s ease-in-out infinite alternate;
+}
+@keyframes drift { to { transform: translate(4%, -3%) rotate(8deg) scale(1.06); } }
+@media (prefers-reduced-motion: reduce) { body::before { animation: none; } }
+option { background: var(--solid); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { border: 0; background: none; cursor: pointer; }
 svg { display: block; flex: none; }
@@ -43,12 +60,16 @@ svg { display: block; flex: none; }
 .top {
   display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex-wrap: wrap;
   border-bottom: 1px solid var(--line); background: var(--side); min-height: 58px;
+  backdrop-filter: var(--glass);
 }
 .pill {
   display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px;
   border-radius: 10px; background: var(--card); border: 1px solid var(--line);
   white-space: nowrap; overflow: hidden; min-width: 0; max-width: 100%;
+  box-shadow: 0 1px 0 rgba(255,255,255,.05) inset; transition: border-color .3s, background .3s;
 }
+.pill.pop { animation: pillpop .55s cubic-bezier(.3,1.6,.5,1); border-color: color-mix(in srgb, var(--green) 50%, var(--line)); }
+@keyframes pillpop { 40% { transform: scale(1.07); } }
 .pill .lbl { color: var(--muted); font-size: 12px; }
 .pill .val { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
@@ -90,6 +111,7 @@ body[data-state="loading"] .rec-btn .i-spin, body[data-state="finishing"] .rec-b
 nav {
   width: 148px; flex: none; padding: 10px 8px; background: var(--side);
   border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 2px;
+  backdrop-filter: var(--glass);
 }
 nav button {
   display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px;
@@ -108,7 +130,7 @@ h1 { font-size: 19px; font-weight: 650; margin-bottom: 4px; }
 .sub { color: var(--muted); font-size: 12.5px; margin-bottom: 14px; line-height: 1.6; }
 .card {
   background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-  padding: 14px 16px; margin-bottom: 12px; box-shadow: var(--shadow);
+  padding: 14px 16px; margin-bottom: 12px; box-shadow: var(--shadow); backdrop-filter: var(--glass);
 }
 .card h2 { font-size: 14px; font-weight: 650; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
 .card h2 .muted { font-weight: 400; font-size: 12px; }
@@ -206,11 +228,23 @@ select { padding-right: 6px; }
 .empty .art { width: 64px; height: 64px; border-radius: 20px; display: grid; place-items: center; margin: 0 auto 14px; background: var(--card); border: 1px solid var(--line); color: var(--blue); }
 .empty h3 { color: var(--text); font-size: 15px; font-weight: 600; }
 kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); background: var(--card-2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 1px 7px; margin: 0 2px; }
-.foot { display: flex; gap: 8px; padding-top: 12px; margin-top: 4px; border-top: 1px solid var(--line); position: sticky; bottom: -24px; background: var(--bg); padding-bottom: 4px; }
+.foot { display: flex; gap: 8px; padding: 12px 20px 4px; margin: 4px -20px 0; border-top: 1px solid var(--line); position: sticky; bottom: -24px; background: var(--side); backdrop-filter: var(--glass); }
 
 /* ---------- 连接 ---------- */
 .connect { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
-.qr { width: 196px; height: 196px; border-radius: 14px; background: var(--qr-bg); padding: 8px; flex: none; display: grid; place-items: center; }
+/* 二维码外面一圈彩色光环：等手机时慢慢转，连上了变成绿色 */
+@property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+.qrbox { position: relative; padding: 3px; border-radius: 18px; flex: none;
+  background: conic-gradient(from var(--a), var(--blue), transparent 30%, #a970ff 50%, transparent 75%, var(--blue));
+  animation: ring 4s linear infinite; box-shadow: 0 0 28px color-mix(in srgb, var(--blue) 25%, transparent); transition: box-shadow .5s; }
+@keyframes ring { to { --a: 360deg; } }
+#p-conn.linked .qrbox { animation: none; background: var(--green); box-shadow: 0 0 30px color-mix(in srgb, var(--green) 35%, transparent); }
+.qr { width: 196px; height: 196px; border-radius: 15px; background: var(--qr-bg); padding: 8px; flex: none; display: grid; place-items: center; }
+.state-big { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 650; margin-bottom: 6px; }
+.state-big .dot { width: 10px; height: 10px; }
+.wait-dot { background: var(--blue); animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--blue) 0%, transparent); opacity: .5; } 0%,100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--blue) 45%, transparent); } }
+#p-conn.linked .state-big { color: var(--green); animation: pillpop .55s cubic-bezier(.3,1.6,.5,1); }
 .qr svg { width: 100%; height: 100%; shape-rendering: crispEdges; }
 .qr .tip { color: #333; font-size: 12px; text-align: center; padding: 10px; }
 .kv { flex: 1; min-width: 220px; }
@@ -256,14 +290,14 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
 /* 提示条、确认框 */
 .toast {
   position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 10px);
-  background: rgba(30, 30, 36, .96); color: #fff; font-size: 13px; border: 1px solid rgba(255,255,255,.08);
+  background: rgba(30, 30, 40, .72); backdrop-filter: blur(20px) saturate(170%); color: #fff; font-size: 13px; border: 1px solid rgba(255,255,255,.1);
   padding: 9px 16px; border-radius: 999px; opacity: 0; pointer-events: none; z-index: 20;
   transition: opacity .2s, transform .2s; white-space: nowrap; max-width: 90vw; overflow: hidden; text-overflow: ellipsis;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
-.mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; place-items: center; z-index: 30; }
+.mask { position: fixed; inset: 0; background: rgba(0,0,0,.35); backdrop-filter: blur(4px); display: none; place-items: center; z-index: 30; }
 .mask.on { display: grid; }
-.dialog { width: min(360px, 90vw); background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; box-shadow: 0 20px 60px rgba(0,0,0,.4); }
+.dialog { width: min(360px, 90vw); background: var(--card); backdrop-filter: var(--glass); border: 1px solid var(--line); border-radius: 16px; padding: 18px; box-shadow: 0 20px 60px rgba(0,0,0,.4); animation: pillpop .35s ease-out; }
 .dialog p { line-height: 1.7; margin-bottom: 16px; white-space: pre-line; }
 .dialog .row { justify-content: flex-end; }
 
@@ -347,9 +381,9 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
       <div class="sub">手机和电脑连同一个 WiFi，用 iPhone 相机或 App 里的扫码扫一下，就自动连上。</div>
       <div class="card">
         <div class="connect">
-          <div class="qr" id="qr"></div>
+          <div class="qrbox"><div class="qr" id="qr"></div></div>
           <div class="kv">
-            <div class="r"><span>状态</span><span id="connState">等手机来连</span></div>
+            <div class="state-big"><span class="dot wait-dot" id="connDot"></span><span id="connState">等手机来扫码</span></div>
             <div class="r"><span>电脑名</span><span id="hostName"></span></div>
             <div class="r"><span>IP</span><span id="ipList"></span></div>
             <div class="r"><span>端口</span><span id="port"></span></div>
@@ -576,7 +610,12 @@ function drawPhone() {
   const dot = $('phoneDot');
   dot.className = 'dot ' + (S.paused ? 'yellow' : S.linked ? 'green' : '');
   $('phoneName').textContent = S.paused ? '暂停接收' + (S.linked ? ' · ' + S.phone : '') : S.linked ? S.phone : '手机没连';
-  $('connState').innerHTML = S.linked ? '<span class="status-ok">● 已连接 · ' + esc(S.phone) + '</span>' : '等手机来连';
+  $('connState').textContent = S.linked ? '已连接 · ' + S.phone : '等手机来扫码';
+  $('connDot').className = 'dot ' + (S.linked ? 'green' : 'wait-dot');
+  $('p-conn').classList.toggle('linked', S.linked);
+  if (S.linked && !S.wasLinked) { const p = $('pPhone'); p.classList.remove('pop'); void p.offsetWidth; p.classList.add('pop'); }
+  if (!S.linked) $('pPhone').classList.remove('pop');
+  S.wasLinked = S.linked;
 }
 function drawTarget() {
   const t = S.target || {};

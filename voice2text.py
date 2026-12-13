@@ -1,4 +1,5 @@
 """语音转文字 —— 本地离线识别（SenseVoice + sherpa-onnx），界面见 ui.html，悬浮条见 overlay.py"""
+import ctypes
 import json
 import os
 import queue
@@ -245,6 +246,24 @@ class Core:
         threading.Thread(target=self.load_model, daemon=True).start()
         self.start_tray()
         self.phone.start()
+        threading.Thread(target=self.paint_titlebar, daemon=True).start()
+
+    def paint_titlebar(self):
+        """标题栏染成和界面一样的颜色（深色/浅色跟着 Windows 走），看着像一整块"""
+        from overlay_draw import light_theme
+        dwm = ctypes.windll.dwmapi
+        last = None
+        while not self.quitting:
+            hwnd = self.main_hwnd()
+            light = light_theme()
+            if hwnd and (hwnd, light) != last:
+                last = (hwnd, light)
+                dark = ctypes.c_int(0 if light else 1)
+                color = ctypes.c_uint(0x00F6F0EE if light else 0x00100B0B)   # 0x00BBGGRR，和 ui.html 的 --bg 一样
+                dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), 4)    # 深色标题栏
+                dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), 4)   # 标题栏底色（Win11）
+                dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(color), 4)   # 窗口边框
+            time.sleep(2 if not last else 5)
 
     def get_hotkey(self):
         if self.hotkey_paused:
@@ -569,7 +588,7 @@ def main():
     w, h = 860, max(520, min(640, sh - 90))
     core.window = webview.create_window(
         APP_TITLE, os.path.join(base_dir(), "ui.html"), js_api=Api(core),
-        width=w, height=h, min_size=(420, 520), background_color="#0a0a0d", text_select=True,
+        width=w, height=h, min_size=(420, 520), background_color="#0b0b10", text_select=True,
         hidden=hidden, on_top=bool(cfg.get("on_top")))
     # 悬浮条不是网页窗口了：overlay.py 第一次要显示时自己建一个毛玻璃窗口
 
