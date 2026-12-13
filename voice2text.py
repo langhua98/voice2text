@@ -1,4 +1,4 @@
-"""语音转文字 —— 本地离线识别（SenseVoice + sherpa-onnx），界面见 ui.html，悬浮条见 overlay.html"""
+"""语音转文字 —— 本地离线识别（SenseVoice + sherpa-onnx），界面见 ui.html，悬浮条见 overlay.py"""
 import json
 import os
 import queue
@@ -19,7 +19,7 @@ from winapi import user32, find_my_window, set_clipboard
 from autostart import (admin_state, get_autostart, set_autostart, _ADMIN_CFG, _window_flag, _has_task, _has_run_key,
                        _make_task, _schtasks, TASK_RUN, relaunch_as_admin, start_unelevated, wait_pid_exit)
 from hotkey import listen_global_hotkey, valid_hotkey, DEFAULT_HOTKEY
-from overlay import Overlay, OverlayApi, OVERLAY_TITLE
+from overlay import Overlay
 
 SAMPLE_RATE = 16000
 APP_TITLE = "语音转文字"
@@ -571,14 +571,7 @@ def main():
         APP_TITLE, os.path.join(base_dir(), "ui.html"), js_api=Api(core),
         width=w, height=h, min_size=(420, 520), background_color="#0a0a0d", text_select=True,
         hidden=hidden, on_top=bool(cfg.get("on_top")))
-    # 悬浮条：无边框、总在最前、不抢焦点，一开始藏着
-    # 没用 transparent：pywebview 在 Windows 上做透明窗口时，页面加载会调用 Activate() 抢焦点，
-    # 所以改成深色底 + Win11 圆角，看起来一样
-    core.overlay.window = webview.create_window(
-        OVERLAY_TITLE, os.path.join(base_dir(), "overlay.html"), js_api=OverlayApi(core.overlay),
-        width=Overlay.W, height=Overlay.H, frameless=True, easy_drag=False, on_top=True,
-        focus=False, hidden=True, resizable=False, shadow=True, background_color="#1c1c21",
-        min_size=(200, 40))   # pywebview 默认最小高 100，会把悬浮条撑高
+    # 悬浮条不是网页窗口了：overlay.py 第一次要显示时自己建一个毛玻璃窗口
 
     def on_closing():
         # 点 × ：设置里开了"缩到托盘"就只是藏起来

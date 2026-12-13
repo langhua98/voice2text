@@ -1,42 +1,187 @@
-"""说话时的悬浮条"""
+"""说话时的悬浮条：半透明毛玻璃背景。
+画法在 overlay_draw.py（Pillow 画成带透明度的图），这里负责窗口：贴图、位置、淡入淡出、拖动。
+不用网页了：WebView2 在这里做不出透明背景，pywebview 的透明模式还会抢焦点。"""
 import ctypes
-import ctypes.wintypes
+import ctypes.wintypes as W
+import queue
 import threading
 import time
-import json
-import queue
 
+from PIL import ImageChops, Image
+
+import overlay_draw
 from phone_bridge import GUITHREADINFO
-from winapi import user32, find_my_window, MONITORINFO, msaa_caret
+from winapi import user32, MONITORINFO, msaa_caret
 
-OVERLAY_TITLE = "语音转文字 · 悬浮条"   # 悬浮条窗口的标题，按它找窗口句柄（不会显示出来）
+gdi32 = ctypes.WinDLL("gdi32")
+kernel32 = ctypes.WinDLL("kernel32")
+user32.GetDC.restype = W.HDC
+user32.GetDC.argtypes = [W.HWND]
+user32.ReleaseDC.argtypes = [W.HWND, W.HDC]
+gdi32.CreateCompatibleDC.restype = W.HDC
+gdi32.CreateCompatibleDC.argtypes = [W.HDC]
+gdi32.SelectObject.restype = W.HGDIOBJ
+gdi32.SelectObject.argtypes = [W.HDC, W.HGDIOBJ]
+gdi32.DeleteObject.argtypes = [W.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [W.HDC]
+gdi32.CreateDIBSection.restype = W.HBITMAP
+gdi32.CreateDIBSection.argtypes = [W.HDC, ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p), W.HANDLE, W.DWORD]
+gdi32.CreateRoundRectRgn.restype = W.HRGN
+user32.SetWindowRgn.argtypes = [W.HWND, W.HRGN, W.BOOL]
+user32.UpdateLayeredWindow.argtypes = [W.HWND, W.HDC, ctypes.c_void_p, ctypes.c_void_p, W.HDC, ctypes.c_void_p,
+                                       W.DWORD, ctypes.c_void_p, W.DWORD]
+user32.SetWindowCompositionAttribute.argtypes = [W.HWND, ctypes.c_void_p]
+user32.CreateWindowExW.restype = W.HWND
+user32.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                   ctypes.c_int, W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
+user32.DefWindowProcW.restype = ctypes.c_ssize_t
+user32.DefWindowProcW.argtypes = [W.HWND, ctypes.c_uint, W.WPARAM, W.LPARAM]
+kernel32.GetModuleHandleW.restype = W.HMODULE
+_WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, W.HWND, ctypes.c_uint, W.WPARAM, W.LPARAM)
 
-class OverlayApi:
-    """悬浮条页面里能调的（只在"拖动设置位置"时用）"""
 
-    def __init__(self, ov):
-        self._ov = ov
+class _WNDCLASS(ctypes.Structure):
+    _fields_ = [("style", ctypes.c_uint), ("proc", _WNDPROC), ("cls", ctypes.c_int), ("wnd", ctypes.c_int),
+                ("inst", W.HINSTANCE), ("icon", W.HICON), ("cur", W.HANDLE), ("bg", W.HBRUSH),
+                ("menu", W.LPCWSTR), ("name", W.LPCWSTR)]
 
-    def drag_done(self):
-        threading.Thread(target=self._ov.end_drag, daemon=True).start()
+
+class _BLEND(ctypes.Structure):
+    _fields_ = [("op", ctypes.c_byte), ("flags", ctypes.c_byte), ("alpha", ctypes.c_ubyte), ("fmt", ctypes.c_byte)]
+
+
+class _BIH(ctypes.Structure):
+    _fields_ = [("size", W.DWORD), ("w", ctypes.c_long), ("h", ctypes.c_long), ("planes", W.WORD),
+                ("bits", W.WORD), ("comp", W.DWORD), ("isize", W.DWORD), ("xp", ctypes.c_long),
+                ("yp", ctypes.c_long), ("cu", W.DWORD), ("ci", W.DWORD)]
+
+
+class _ACCENT(ctypes.Structure):
+    _fields_ = [("state", ctypes.c_int), ("flags", ctypes.c_int), ("color", ctypes.c_uint), ("anim", ctypes.c_int)]
+
+
+class _WCAD(ctypes.Structure):
+    _fields_ = [("attr", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
+
+
+class GlassWindow:
+    """一个不抢焦点、总在最前、背景是系统毛玻璃的分层窗口。
+    自己开一个线程跑消息循环；别的线程调 show_image / move / set_alpha 都行"""
+    CLASS = "v2tOverlayGlass"
+
+    def __init__(self):
+        self.hwnd = None
+        self.lock = threading.Lock()
+        self.size = (0, 0)
+        self.pos = (0, 0)
+        self.alpha = 0
+        self._bits = None              # 当前这张图（预乘过透明度的 BGRA）
+        self._ready = threading.Event()
+        threading.Thread(target=self._loop, daemon=True).start()
+        self._ready.wait(5)
+
+    def _loop(self):
+        self._proc = _WNDPROC(lambda h, m, wp, lp: user32.DefWindowProcW(h, m, wp, lp))
+        wc = _WNDCLASS(0, self._proc, 0, 0, kernel32.GetModuleHandleW(None), None, None, None, None, self.CLASS)
+        user32.RegisterClassW(ctypes.byref(wc))
+        # 分层 + 工具窗口（不进任务栏）+ 总在最前 + 不激活 + 鼠标点穿；WS_POPUP
+        self.hwnd = user32.CreateWindowExW(0x80000 | 0x80 | 0x8 | 0x08000000 | 0x20, self.CLASS, "语音转文字 · 悬浮条",
+                                           0x80000000, 0, 0, 1, 1, None, None, wc.inst, None)
+        self._glass()
+        self._ready.set()
+        msg = W.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    def _glass(self):
+        """背后的东西磨砂模糊（系统的亚克力效果）。不支持就只是半透明"""
+        try:
+            a = _ACCENT(4, 0, 0x01000000, 0)            # ACCENT_ENABLE_ACRYLICBLURBEHIND，颜色由我们的图自己带
+            d = _WCAD(19, ctypes.cast(ctypes.pointer(a), ctypes.c_void_p), ctypes.sizeof(a))
+            user32.SetWindowCompositionAttribute(self.hwnd, ctypes.byref(d))
+        except Exception:
+            pass
+
+    @staticmethod
+    def _premul(im):
+        r, g, b, a = im.split()
+        return Image.merge("RGBA", (ImageChops.multiply(b, a), ImageChops.multiply(g, a),
+                                    ImageChops.multiply(r, a), a)).tobytes()
+
+    def _update(self):
+        """把当前的图按当前位置、透明度贴上去（调用方持锁）"""
+        if not self.hwnd or self._bits is None:
+            return
+        w, h = self.size
+        sdc = user32.GetDC(None)
+        mdc = gdi32.CreateCompatibleDC(sdc)
+        bih = _BIH(ctypes.sizeof(_BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        bits = ctypes.c_void_p()
+        bmp = gdi32.CreateDIBSection(mdc, ctypes.byref(bih), 0, ctypes.byref(bits), None, 0)
+        if bmp and bits.value:
+            ctypes.memmove(bits, self._bits, len(self._bits))
+            old = gdi32.SelectObject(mdc, bmp)
+            pt, sz, src = W.POINT(*self.pos), W.SIZE(w, h), W.POINT(0, 0)
+            bl = _BLEND(0, 0, max(0, min(255, int(self.alpha))), 1)       # AC_SRC_ALPHA
+            user32.UpdateLayeredWindow(self.hwnd, sdc, ctypes.byref(pt), ctypes.byref(sz), mdc, ctypes.byref(src),
+                                       0, ctypes.byref(bl), 2)            # ULW_ALPHA
+            gdi32.SelectObject(mdc, old)
+            gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mdc)
+        user32.ReleaseDC(None, sdc)
+
+    def show_image(self, im, radius):
+        with self.lock:
+            new_size = im.size
+            self._bits = self._premul(im)
+            if new_size != self.size:
+                self.size = new_size
+                # 毛玻璃按整个窗口的方块模糊，四个角要裁成圆的
+                d = max(2, int(radius * 2))
+                rgn = gdi32.CreateRoundRectRgn(0, 0, new_size[0] + 1, new_size[1] + 1, d, d)
+                user32.SetWindowRgn(self.hwnd, rgn, True)
+            self._update()
+
+    def move(self, x, y):
+        with self.lock:
+            self.pos = (int(x), int(y))
+            self._update()
+
+    def set_alpha(self, a):
+        with self.lock:
+            self.alpha = a
+            self._update()
+
+    def visible(self):
+        return bool(self.hwnd) and bool(user32.IsWindowVisible(self.hwnd))
+
+    def show(self, activate=False):
+        user32.ShowWindow(self.hwnd, 5 if activate else 4)    # SW_SHOW / SW_SHOWNOACTIVATE
+        user32.SetWindowPos(self.hwnd, W.HWND(-1), 0, 0, 0, 0, 0x1 | 0x2 | 0x10)   # 保持在最前
+
+    def hide(self):
+        user32.ShowWindow(self.hwnd, 0)
 
 
 class Overlay:
     """说话时的悬浮条：字会打到哪儿 + 音量 + 正在说的字 / 说完 / 命令 / 纠错改了什么。
-    关键：它绝不能抢键盘焦点，否则字会打进它自己。所以不用 pywebview 的 show()，
-    而是拿到窗口句柄后用 ShowWindow(SW_SHOWNOACTIVATE) 和带 SWP_NOACTIVATE 的 SetWindowPos。
-    出现/消失用整个窗口的透明度做淡入淡出：页面先画好再显示，不会先闪一个空方块。"""
-    W, H = 320, 64            # 量不到大小时用的（逻辑像素，按屏幕缩放换算）
+    关键：它绝不能抢键盘焦点，否则字会打进它自己。窗口带 WS_EX_NOACTIVATE，显示用 SW_SHOWNOACTIVATE。
+    出现/消失用整个窗口的透明度做淡入淡出：图先画好再显示，不会先闪一个空方块。"""
+    W, H = 320, 64            # 还没画过时估的大小（逻辑像素）
+    RADIUS = 14
     LINGER = 1.2              # 说完后再停留几秒
     FIX_LINGER = 2.6          # "纠错改了什么"停留几秒
-    ALPHA = 242               # 不透明度（255 = 完全不透明），稍微透一点
+    ALPHA = 255               # 整体不透明度；背景的半透明已经画在图里了
     EX_BASE = 0x80 | 0x08000000 | 0x8 | 0x80000   # 工具窗口 + 不激活 + 总在最前 + 分层（能调透明度）
     EX_CLICK_THROUGH = 0x20   # 鼠标点穿
 
     def __init__(self, core):
         self.core = core
-        self.window = None
+        self.win = None           # GlassWindow，第一次用时才建
         self.hwnd = None
+        self.last = None          # 上次画的内容（音量、光标闪烁时拿它重画）
+        self.btn = None           # 拖动模式里「完成」按钮在屏幕上的位置
         self.q = queue.Queue()
         self.visible = False
         self.mode = ""            # live 正在说 / final 说完 / cmd 语音命令 / rec 电脑录音 / fix 纠错 / warn 打不进去 / drag 设置位置
@@ -44,12 +189,13 @@ class Overlay:
         self.size = (self.W, self.H)
         self.level_at = 0.0       # 最近一次收到真实音量的时间
         self.real_level = False
+        self.level = 0.0
         self.dragging = False
         threading.Thread(target=self._worker, daemon=True).start()
 
     # ---------- 设置 ----------
     def enabled(self):
-        return bool(self.core.phone.cfg.get("overlay", True)) and self.window is not None
+        return bool(self.core.phone.cfg.get("overlay", True))
 
     def _cfg(self, k, d):
         return self.core.phone.cfg.get(k) or d
@@ -60,15 +206,8 @@ class Overlay:
     # ---------- 窗口 ----------
     def _find(self):
         if not self.hwnd:
-            self.hwnd = find_my_window(OVERLAY_TITLE) or user32.FindWindowW(None, OVERLAY_TITLE)
-            if self.hwnd:
-                self._style(click_through=True)
-                user32.SetLayeredWindowAttributes(self.hwnd, 0, 0, 2)    # 一开始全透明，显示时再淡入
-                try:   # Win11 圆角
-                    v = ctypes.c_int(2)
-                    ctypes.windll.dwmapi.DwmSetWindowAttribute(self.hwnd, 33, ctypes.byref(v), 4)
-                except Exception:
-                    pass
+            self.win = GlassWindow()
+            self.hwnd = self.win.hwnd
         return self.hwnd
 
     def _style(self, click_through):
@@ -81,7 +220,7 @@ class Overlay:
         user32.SetWindowLongW(self.hwnd, -20, ex)
 
     def _alpha(self, a):
-        user32.SetLayeredWindowAttributes(self.hwnd, 0, max(0, min(255, int(a))), 2)
+        self.win.set_alpha(a)
 
     def _fade(self, a0, a1, dur=0.12):
         steps = 6
@@ -91,28 +230,23 @@ class Overlay:
 
     def _enter(self, dur=0.2, rise=12):
         """出现：一边淡入，一边从下面往上滑一点，最后带一点点弹（过头一点再回来）"""
-        r = ctypes.wintypes.RECT()
-        if not user32.GetWindowRect(self.hwnd, ctypes.byref(r)):
-            self._fade(0, self.ALPHA)
-            return
-        x, y = r.left, r.top
+        x, y = self.win.pos
         rise = int(rise * self._scale())
         steps = 10
         for i in range(1, steps + 1):
             t = i / steps
             c = 1.70158
             ease = 1 + (c + 1) * (t - 1) ** 3 + c * (t - 1) ** 2      # easeOutBack
-            self._alpha(self.ALPHA * min(1, t * 1.6))
-            # SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
-            user32.SetWindowPos(self.hwnd, None, x, y + round(rise * (1 - ease)), 0, 0, 0x1 | 0x4 | 0x10)
+            with self.win.lock:
+                self.win.alpha = self.ALPHA * min(1, t * 1.6)
+                self.win.pos = (x, y + round(rise * (1 - ease)))
+                self.win._update()
             time.sleep(dur / steps)
+        self.win.move(x, y)
 
     def _scale(self):
         """这块屏幕的缩放比例（100% = 1.0）"""
-        try:
-            return max(1.0, ctypes.windll.user32.GetDpiForWindow(self.hwnd) / 96)
-        except Exception:
-            return 1.0
+        return (self.anchor or {}).get("scale") or 1.0
 
     # ---------- 位置 ----------
     @staticmethod
@@ -191,7 +325,7 @@ class Overlay:
         return a
 
     def _place(self, size, anchor):
-        """size：页面量出来的宽高（CSS 像素）。anchor=True 重新找位置（刚出现时）。
+        """size：画出来的宽高（逻辑像素）。anchor=True 重新找位置（刚出现时）。
         跟着光标时：放在光标这一行的上面（往下换行的字不会被挡）；光标换了行就跟着上下挪，左右不动"""
         hwnd = self._find()
         if not hwnd:
@@ -203,7 +337,7 @@ class Overlay:
         a = self.anchor
         L, T, R, B = a["work"]
         scale = a["scale"]
-        w, h = int(max(200, size[0]) * scale), int(max(36, size[1]) * scale)
+        w, h = int(size[0] * scale), int(size[1] * scale)
         gap = int(10 * scale)
         if a["kind"] == "caret":
             c = self._caret() or a["caret"]
@@ -225,22 +359,10 @@ class Overlay:
             y = B - h - int(18 * scale)
         x = max(L + gap, min(x, R - w - gap))
         y = max(T + gap, min(y, B - h - gap))
-        # HWND_TOPMOST=-1；SWP_NOACTIVATE=0x10
-        user32.SetWindowPos(hwnd, ctypes.wintypes.HWND(-1), x, y, w, h, 0x10)
-        # 跨到缩放比例不一样的屏幕时，系统可能自己改窗口大小：量一下，不对再设一次
-        r = ctypes.wintypes.RECT()
-        user32.GetWindowRect(hwnd, ctypes.byref(r))
-        if abs((r.right - r.left) - w) > 2 or abs((r.bottom - r.top) - h) > 2:
-            user32.SetWindowPos(hwnd, ctypes.wintypes.HWND(-1), x, y, w, h, 0x10)
+        self.win.pos = (x, y)
         return True
 
     # ---------- 显示 ----------
-    def _js(self, code):
-        try:
-            return self.window.evaluate_js(code)
-        except Exception:
-            return None
-
     def _render(self, mode, text, anchor):
         """把内容画好、量好大小、摆好位置（窗口还没显示的话不显示）"""
         t = self.core.phone.target()
@@ -262,16 +384,32 @@ class Overlay:
                 return False
             full = self.anchor.get("full")
         compact = (self._cfg("overlay_style", "compact") == "compact" or full) and mode not in ("warn", "drag")
-        size = self._js("ov.set(%s, %s, %s, %s, %s)" % (
-            json.dumps(mode), json.dumps(where, ensure_ascii=False), json.dumps(tag or "", ensure_ascii=False),
-            json.dumps(text if text is not None else "", ensure_ascii=False), "true" if compact else "false"))
-        if not isinstance(size, (list, tuple)) or len(size) != 2:
-            size = (self.W, self.H)
-        self.size = size
         if mode in ("live", "rec") and time.time() - self.level_at > 1.0 and self.real_level:
-            self.real_level = False
-            self._js("ov.fake()")
-        return self._place(size, anchor=False)
+            self.real_level = False          # 一秒多没收到真实音量：回到起伏动画
+        self.last = {"mode": mode, "where": where, "tag": tag or "", "text": text if text is not None else "",
+                     "compact": compact}
+        if not self._draw():
+            return False
+        return self._place(self.size, anchor=False)
+
+    def _draw(self):
+        """按 self.last 画一张图贴上去（位置不变）。音量、光标闪烁时也调它"""
+        if not self.last or not self.win:
+            return False
+        st = dict(self.last)
+        st["level"] = self.level if self.real_level else None
+        st["phase"] = time.time()
+        st["cursor"] = int(time.time() * 2) % 2 == 0
+        scale = self._scale()
+        try:
+            im, btn = overlay_draw.draw(st, scale)
+        except Exception as e:
+            print("悬浮条画不出来:", e)
+            return False
+        self.size = (im.width / scale, im.height / scale)
+        self.btn = btn
+        self.win.show_image(im, self.RADIUS * scale)
+        return True
 
     def _show(self, mode, text):
         if not self.enabled() or self.dragging:
@@ -280,25 +418,28 @@ class Overlay:
         if not self._render(mode, text, anchor=not showing):
             return
         if not showing:
-            self._alpha(0)
-            user32.ShowWindow(self.hwnd, 4)     # SW_SHOWNOACTIVATE：显示但不激活
+            self.win.set_alpha(0)
+            self.win.show()                     # SW_SHOWNOACTIVATE：显示但不激活
             self._enter()
+        else:
+            self.win.move(*self.win.pos)
         self.visible = True
 
     def hide(self):
         if self.dragging:
             return
-        if self._find() and user32.IsWindowVisible(self.hwnd):
+        if self._find() and self.win.visible():
             self._fade(self.ALPHA, 0)           # 先淡出再藏
-            user32.ShowWindow(self.hwnd, 0)     # SW_HIDE
+            self.win.hide()
         self.visible = False
         self.anchor = None
 
     def _level(self, v):
         self.level_at = time.time()
+        self.level = v
         if self.visible and self.mode in ("live", "rec"):
             self.real_level = True
-            self._js("ov.level(%.3f)" % v)
+            self._draw()
 
     # ---------- 拖动设置位置 ----------
     def begin_drag(self):
@@ -309,7 +450,8 @@ class Overlay:
         self._render("drag", "说话时悬浮条就出现在这里", anchor=True)
         self.dragging = True
         self._style(click_through=False)
-        user32.ShowWindow(self.hwnd, 5)         # SW_SHOW：这时可以激活，要能拖
+        self.win.move(*self.win.pos)
+        self.win.show(activate=True)            # 这时可以激活，要能拖
         self._alpha(self.ALPHA)
         self.visible = True
         threading.Thread(target=self._drag_loop, daemon=True).start()
@@ -325,11 +467,17 @@ class Overlay:
             r = ctypes.wintypes.RECT()
             user32.GetWindowRect(self.hwnd, ctypes.byref(r))
             if down and start is None and r.left <= pt.x < r.right and r.top <= pt.y < r.bottom:
+                b = self.btn
+                if b and b[0] <= pt.x - r.left < b[2] and b[1] <= pt.y - r.top < b[3]:
+                    while user32.GetAsyncKeyState(0x01) & 0x8000:     # 点了「完成」：等松开
+                        time.sleep(0.01)
+                    threading.Thread(target=self.end_drag, daemon=True).start()
+                    return
                 start = (pt.x - r.left, pt.y - r.top)
             elif down and start:
                 x, y = pt.x - start[0], pt.y - start[1]
                 if (x, y) != (r.left, r.top):
-                    user32.SetWindowPos(self.hwnd, ctypes.wintypes.HWND(-1), x, y, 0, 0, 0x1 | 0x10)  # SWP_NOSIZE|NOACTIVATE
+                    self.win.move(x, y)
             elif not down:
                 start = None
             time.sleep(0.012)
@@ -378,6 +526,9 @@ class Overlay:
             for t in (hide_at, back_to_rec):
                 if t:
                     timeout = max(0.01, min(timeout or 99, t - now))
+            animating = self.visible and self.mode in ("live", "rec") and not self.dragging
+            if animating:
+                timeout = min(timeout or 99, 0.1)   # 没有真实音量时竖条慢慢起伏；光标一闪一闪
             try:
                 kind, text = self.q.get(timeout=timeout)
                 # 积压了好几条字幕 / 音量的话只要最后一条
@@ -389,6 +540,9 @@ class Overlay:
                     text = t2
             except queue.Empty:
                 now = time.time()
+                if animating and self.visible and self.mode in ("live", "rec"):
+                    if not self.real_level or now - self.level_at > 0.4:
+                        self._draw()
                 if back_to_rec and now >= back_to_rec:
                     back_to_rec = None
                     if recording:
