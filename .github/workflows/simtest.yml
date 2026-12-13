@@ -1,0 +1,70 @@
+# 在云端的 iPhone 模拟器里启动 App，看会不会一打开就闪退，并把崩溃记录打出来。
+# 只在 simtest 分支上跑，不影响 main 的版本号和 Release。
+name: 模拟器启动测试
+
+on:
+  push:
+    branches: [simtest]
+  workflow_dispatch:
+
+jobs:
+  run:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成工程（模拟器里不带手表 App）
+        working-directory: ios/VoiceRemote
+        run: |
+          brew install xcodegen
+          sed -i '' '/- target: VoiceRemoteWatch/d' project.yml
+          xcodegen generate
+
+      - name: 编译模拟器版
+        working-directory: ios/VoiceRemote
+        run: |
+          xcodebuild build -project VoiceRemote.xcodeproj -scheme VoiceRemote -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath $RUNNER_TEMP/dd CODE_SIGNING_ALLOWED=NO | tail -n 30
+          exit ${PIPESTATUS[0]}
+
+      - name: 启动模拟器、装上、打开
+        run: |
+          set -x
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          c=[(k,x) for k,v in d.items() if 'iOS' in k for x in v if 'iPhone' in x['name'] and 'Pro' in x['name']]
+          c.sort(key=lambda t:t[0]); print(c[-1][1]['udid'])")
+          echo "UDID=$UDID" >> $GITHUB_ENV
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          APP=$(find $RUNNER_TEMP/dd/Build/Products -maxdepth 2 -name 'VoiceRemote.app' | head -1)
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl privacy "$UDID" grant all com.voice2text.remote || true
+
+          run_once() {
+            echo "===== 第 $1 次打开 ====="
+            xcrun simctl launch --console-pty "$UDID" com.voice2text.remote > $RUNNER_TEMP/console_$1.txt 2>&1 &
+            sleep 20
+            if xcrun simctl spawn "$UDID" launchctl list | grep -q com.voice2text.remote; then echo "第 $1 次：20 秒后还在运行"; else echo "第 $1 次：已经退出（闪退）"; fi
+            tail -n 80 $RUNNER_TEMP/console_$1.txt || true
+            xcrun simctl terminate "$UDID" com.voice2text.remote || true
+            sleep 2
+          }
+          run_once 1
+          # 模拟配对过一台电脑（连不上没关系，走一遍连电脑的代码）
+          xcrun simctl openurl "$UDID" "v2t://connect?h=127.0.0.1,100.100.1.1&p=47890&c=123456&n=PC" || true
+          sleep 8
+          xcrun simctl terminate "$UDID" com.voice2text.remote || true
+          run_once 2
+
+      - name: 崩溃记录
+        if: always()
+        run: |
+          ls -la ~/Library/Logs/DiagnosticReports/ || true
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*VoiceRemote* 2>/dev/null | head -3); do
+            echo "======== $f"; head -c 12000 "$f"; echo
+          done
+          xcrun simctl spawn "$UDID" log show --last 3m --predicate 'process == "VoiceRemote"' --style compact 2>/dev/null | grep -iE "fatal|crash|error|exception|terminat" | tail -n 60 || true
