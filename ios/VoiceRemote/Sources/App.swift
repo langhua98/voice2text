@@ -36,8 +36,8 @@ enum Palette {
     static let bg = dyn(UIColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1), UIColor(red: 0.95, green: 0.95, blue: 0.97, alpha: 1))
     static let fg = dyn(.white, UIColor(red: 0.08, green: 0.08, blue: 0.1, alpha: 1))           // 正文、图标
     static let toast = dyn(UIColor(white: 0.18, alpha: 1), .white)
-    static let keyTop = dyn(UIColor(red: 0.23, green: 0.23, blue: 0.25, alpha: 1), .white)       // 键帽上半
-    static let keyBottom = dyn(UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 1), UIColor(red: 0.93, green: 0.93, blue: 0.95, alpha: 1))
+    static let keyTop = dyn(UIColor(red: 0.26, green: 0.26, blue: 0.28, alpha: 1), .white)       // 键帽上半
+    static let keyBottom = dyn(UIColor(red: 0.21, green: 0.21, blue: 0.23, alpha: 1), UIColor(red: 0.93, green: 0.93, blue: 0.95, alpha: 1))
     static let blue = Color(red: 0.04, green: 0.52, blue: 1.0)     // 待识别
     static let red = Color(red: 1.0, green: 0.27, blue: 0.23)      // 识别中
     static let green = Color(red: 0.19, green: 0.82, blue: 0.35)   // 已发送

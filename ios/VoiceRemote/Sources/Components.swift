@@ -5,7 +5,7 @@ import UIKit
 
 /// 石墨色实体键帽：按下去会往下沉一点
 struct KeyCap: ButtonStyle {
-    var radius: CGFloat = 18
+    var radius: CGFloat = 20
 
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
@@ -18,15 +18,15 @@ struct KeyCap: ButtonStyle {
                     .overlay(shape.strokeBorder(
                         LinearGradient(colors: [Palette.fg.opacity(0.18), Palette.fg.opacity(0.06)],
                                        startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.6), radius: 0, x: 0, y: pressed ? 1 : 3)
-                    .shadow(color: Color.black.opacity(0.35), radius: 8, x: 0, y: pressed ? 3 : 7))
+                    .shadow(color: Color.black.opacity(0.45), radius: 0, x: 0, y: pressed ? 0.5 : 1.5)   // 薄薄一条底边
+                    .shadow(color: Color.black.opacity(0.2), radius: 6, x: 0, y: pressed ? 2 : 4))
             .overlay(   // 按下时键帽上亮一层淡淡的蓝光，像背光键盘
                 shape.fill(Palette.blue.opacity(pressed ? 0.16 : 0))
                     .overlay(shape.strokeBorder(Palette.blue.opacity(pressed ? 0.5 : 0), lineWidth: 1))
                     .allowsHitTesting(false))
             .brightness(pressed ? 0.06 : 0)
             .scaleEffect(pressed ? 0.965 : 1)
-            .offset(y: pressed ? 2 : 0)
+            .offset(y: pressed ? 1 : 0)
             .animation(pressed ? .easeOut(duration: 0.06) : .spring(response: 0.28, dampingFraction: 0.55), value: pressed)
             .onChange(of: pressed) { down in   // 手指一碰到就震一下（像真键盘按下去的那一下），不用等松手
                 if down { UIImpactFeedbackGenerator(style: .rigid).impactOccurred(intensity: 0.7) }

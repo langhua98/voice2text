@@ -191,7 +191,7 @@ extension ContentView {
         let big: String
         let small: String
         switch st {
-        case .ready, .sent: big = "按住说话"; small = "←撤销 →换行 ↑发送 · 两指移光标"
+        case .ready, .sent: big = "按住说话"; small = ""
         case .listening:
             if awaiting && !micRunning { big = "识别中…"; small = "马上就好" }
             else { big = holding ? "正在听…" : "一直在听"; small = holding ? "松开结束" : "轻点结束 · 扣下手机暂停" }
@@ -219,9 +219,11 @@ extension ContentView {
                 Text(big)
                     .font(.system(size: S(22), weight: .bold))
                     .tracking(1)
-                Text(small)
-                    .font(.system(size: S(12.5), weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.82))
+                if !small.isEmpty {
+                    Text(small)
+                        .font(.system(size: S(12.5), weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.82))
+                }
             }
             .foregroundStyle(.white)
         }
@@ -257,10 +259,8 @@ extension ContentView {
 
     func badge(_ icon: String) -> some View {
         Image(systemName: icon)
-            .font(.system(size: S(26), weight: .bold))
+            .font(.system(size: S(34), weight: .semibold))
             .frame(width: 62, height: 62)
-            .background(Circle().fill(Color.white.opacity(0.2)))
-            .overlay(Circle().strokeBorder(Color.white.opacity(0.25)))
     }
 
     func padDown() {

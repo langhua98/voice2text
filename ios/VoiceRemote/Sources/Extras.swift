@@ -63,23 +63,6 @@ enum KeyAction: String, CaseIterable {
         }
     }
 
-    /// 键上的小字提示（电脑上按的是什么）
-    var hint: String {
-        switch self {
-        case .copy: return "Ctrl C"
-        case .paste: return "Ctrl V"
-        case .cut: return "Ctrl X"
-        case .selectall: return "Ctrl A"
-        case .save: return "Ctrl S"
-        case .pcundo: return "Ctrl Z"
-        case .redo: return "Ctrl Y"
-        case .undo: return "删上一句"
-        case .newline: return "不发送"
-        case .screen: return "发到手机"
-        default: return ""
-        }
-    }
-
     /// 发给电脑的键名（undo、snip 由手机自己处理）
     var pcKey: String {
         switch self {

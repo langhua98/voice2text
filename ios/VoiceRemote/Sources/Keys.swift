@@ -52,7 +52,7 @@ extension ContentView {
             .frame(maxWidth: .infinity)
             .frame(height: 68)
         }
-        .buttonStyle(KeyCap(radius: 18))
+        .buttonStyle(KeyCap(radius: 20))
         .contextMenu {
             Text("把这个键换成…")
             keyMenu(slot: slot, side: side)
@@ -73,11 +73,6 @@ extension ContentView {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .foregroundStyle(Palette.fg.opacity(0.8))
-                if !a.hint.isEmpty {
-                    Text(a.hint)
-                        .font(.system(size: S(10), weight: .medium))
-                        .foregroundStyle(Palette.fg.opacity(0.38))
-                }
             }
             .foregroundStyle(Palette.fg)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
