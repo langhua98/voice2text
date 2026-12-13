@@ -1,0 +1,83 @@
+# 界面截图：在云端 Mac 的 iPhone 模拟器里打开 App（演示模式），截几个画面，
+# 传到 Release「ui-shots」（预发布，不影响安装包的 latest 链接），改界面时对照用
+name: iOS 界面截图
+
+on:
+  push:
+    branches: [main]
+    paths: ["ios/VoiceRemote/**", ".github/workflows/ios-shots.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-shots
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 生成 Xcode 工程
+        working-directory: ios/VoiceRemote
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: 选模拟器
+        run: |
+          xcrun simctl list devices available
+          UDID=$(xcrun simctl list devices available | grep -E "iPhone 1[5-9] Pro Max" | tail -1 | grep -oE '[0-9A-F-]{36}')
+          test -n "$UDID"
+          echo "UDID=$UDID" >> $GITHUB_ENV
+
+      - name: 编译模拟器版
+        working-directory: ios/VoiceRemote
+        run: |
+          xcodebuild build -project VoiceRemote.xcodeproj -scheme VoiceRemote \
+            -configuration Debug -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath $RUNNER_TEMP/dd \
+            CODE_SIGNING_ALLOWED=NO | tail -n 40
+          exit ${PIPESTATUS[0]}
+
+      - name: 截图
+        run: |
+          APP=$(find $RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'VoiceRemote.app' | head -1)
+          test -n "$APP"
+          xcrun simctl boot $UDID
+          xcrun simctl bootstatus $UDID -b
+          xcrun simctl status_bar $UDID override --time "9:41" --batteryState charged --batteryLevel 100 \
+            --wifiBars 3 --cellularBars 4 --dataNetwork wifi
+          xcrun simctl install $UDID "$APP"
+          mkdir -p shots
+          BID=com.voice2text.remote
+          COMMON="-AppleLanguages (zh-Hans) -AppleLocale zh_CN"
+          shot() {   # 文件名 启动参数...
+            local name=$1; shift
+            xcrun simctl terminate $UDID $BID 2>/dev/null || true
+            xcrun simctl launch $UDID $BID $COMMON "$@"
+            sleep 6
+            xcrun simctl io $UDID screenshot "shots/$name.png"
+          }
+          shot 01-connect
+          shot 02-talk-dark     -demo -appearance dark
+          shot 03-talk-light    -demo -appearance light
+          shot 04-settings      -demo -appearance dark -shot settings
+          shot 05-settings-light -demo -appearance light -shot settings
+          shot 06-pcclip        -demo -appearance dark -shot pcclip
+          shot 07-bigpad        -demo -appearance dark -bigPad YES
+          shot 08-phrases       -demo -appearance dark -shot phrases
+          ls -la shots
+
+      - name: 传到 Release ui-shots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ui-shots --repo ${{ github.repository }} >/dev/null 2>&1 || \
+            gh release create ui-shots --repo ${{ github.repository }} --prerelease --latest=false \
+              --title "界面截图" --notes "模拟器里演示模式的截图，改界面对照用（不是安装包）"
+          gh release upload ui-shots shots/*.png --clobber --repo ${{ github.repository }}

@@ -268,6 +268,7 @@ struct ContentView: View {
     var showTalk: Bool { link.isConnected || (everConnected && link.reconnecting) }
 
     func setup() {
+        if Demo.on { demoSetup(); return }   // 云端模拟器截图用，手机上不会走到
         speech.preferOnDevice = onDevice
         speech.silence = silence
         speech.onPartial = { t in
