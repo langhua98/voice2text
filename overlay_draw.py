@@ -164,7 +164,7 @@ ICON = {"live": "bars", "rec": "bars", "final": "plane", "cmd": "bolt", "fix": "
 
 
 def draw(st, s):
-    """st：mode / where / tag / text（fix 时是 [原来, 改成]）/ compact / level（None = 没有真实音量）/ phase / cursor。
+    """st：mode / where / tag / text（fix 时是 [改好的整句, 改了的那段从第几个字, 到第几个字]）/ compact / level（None = 没有真实音量）/ phase / cursor。
     s：屏幕缩放比例。返回 (图, 「完成」按钮在图里的位置 或 None)"""
     P = LIGHT if light_theme() else DARK
     mode, compact = st["mode"], st.get("compact")
@@ -178,7 +178,6 @@ def draw(st, s):
     lh = tsize * 1.45
     f_where, f_where_b, f_tag = symbol_font(11.5 * s), font(11.5 * s, True), font(10.5 * s)
     f_text = font(tsize * s, mode in ("cmd",))
-    f_bold = font(tsize * s, True)
 
     # ---- 上面一行：字会打到哪儿 ----
     where = st.get("where") or ""
@@ -195,21 +194,15 @@ def draw(st, s):
 
     # ---- 下面：这句话 ----
     text = st.get("text")
-    fix = mode == "fix" and isinstance(text, (list, tuple))
-    if fix:
-        old, new = text
-        arrow = "→"
-        segs = [(old, f_text, P["sub"], True), (arrow, symbol_font(tsize * s), P["sub"], False), (new, f_bold, P["green"], False)]
-        lines = None
-        text_w = (_width(f_text, old) + _width(symbol_font(tsize * s), arrow) + _width(f_bold, new)) / s + 12
-        nlines = 1
-    else:
-        text = text or ""
-        cursor = mode in ("live", "rec")
-        room = text_max * s - (4 * s if cursor else 0)
-        lines = fit(text, f_text, room, 1 if compact else 2)
-        text_w = max(_width(f_text, l) for l in lines) / s + (4 if cursor else 0)
-        nlines = len(lines)
+    hl = None                     # 纠错：改了的那几个字标绿（原文 [起, 止)）
+    if mode == "fix" and isinstance(text, (list, tuple)):
+        text, hl = text[0], (text[1], text[2])
+    text = text or ""
+    cursor = mode in ("live", "rec")
+    room = text_max * s - (4 * s if cursor else 0)
+    lines = fit(text, f_text, room, 1 if compact else 2)
+    text_w = max(_width(f_text, l) for l in lines) / s + (4 if cursor else 0)
+    nlines = len(lines)
 
     btn = None
     btn_w = 0
@@ -262,16 +255,20 @@ def draw(st, s):
         a, b = f.getmetrics()
         return line_top + (lh * s - (a + b)) / 2
 
-    if fix:
-        x = x0
-        for t, f, c, strike in segs:
-            ty = baseline_y(y, f)
-            d.text((x, ty), t, font=f, fill=c)
-            tw = _width(f, t)
-            if strike:
-                my = y + lh * s / 2 + 1 * s
-                d.line((x, my, x + tw, my), fill=P["red"], width=max(1, round(1.2 * s)))
-            x += tw + (6 * s if t == "→" or strike else 0)
+    if hl:
+        # 放不下时前面被截成"…"了：算出显示的第一个字是原文第几个
+        shown = "".join(lines)
+        off = len(text) - (len(shown) - 1) if shown.startswith("…") and not text.startswith("…") else 0
+        k = 0
+        for i, line in enumerate(lines):
+            ly = baseline_y(y + i * lh * s, f_text)
+            x = x0
+            for ch in line:
+                src = None if (k == 0 and off) else k + off - (1 if off else 0)
+                c = P["green"] if src is not None and hl[0] <= src < hl[1] else P["fg"]
+                d.text((x, ly), ch, font=f_text, fill=c)
+                x += f_text.getlength(ch)
+                k += 1
     else:
         tc = {"cmd": P["yellow"], "warn": P["orange"]}.get(mode, P["fg"])
         for i, line in enumerate(lines):

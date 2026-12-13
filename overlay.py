@@ -373,7 +373,7 @@ class Overlay:
         if t.get("title"):
             where += " · " + t["title"]
         if mode == "fix":
-            where = "AI 纠错改了"
+            where = "AI 纠错"
         elif mode == "drag":
             where = "按住拖到想放的位置，再点「完成」"
         tag = t.get("style_name") if mode not in ("fix", "drag") and t.get("style") not in (None, "", "normal") else ""
@@ -502,18 +502,15 @@ class Overlay:
 
     # ---------- 事件 ----------
     @staticmethod
-    def _diff(old, new):
-        """纠错前后只留改了的那一小段（前后各带一个字，看得出是哪儿）"""
+    def _span(old, new):
+        """改好的句子里，改了的是第几个字到第几个字（标绿用）"""
         i = 0
         while i < min(len(old), len(new)) and old[i] == new[i]:
             i += 1
         j = 0
         while j < min(len(old), len(new)) - i and old[-1 - j] == new[-1 - j]:
             j += 1
-        a, b = max(0, i - 1), j - 1 if j > 1 else 0
-        o = old[a:len(old) - b] if b else old[a:]
-        n = new[a:len(new) - b] if b else new[a:]
-        return (o[:16] + ("…" if len(o) > 16 else ""), n[:16] + ("…" if len(n) > 16 else ""))
+        return i, len(new) - j
 
     def _worker(self):
         ctypes.windll.ole32.CoInitialize(None)   # 问光标位置要用 COM
@@ -571,7 +568,7 @@ class Overlay:
                 old, new = text
                 if self.mode == "live" and self.visible:
                     continue                         # 已经在说下一句了，不打断
-                self._show("fix", list(self._diff(old, new)))
+                self._show("fix", [new, *self._span(old, new)])
                 if recording:
                     back_to_rec = time.time() + self.FIX_LINGER
                 else:
