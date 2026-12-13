@@ -218,7 +218,10 @@ COMMANDS = {
     "回车": ("key", "enter"), "发送": ("key", "enter"), "发出去": ("key", "enter"),
     "换行": ("newline", ""), "下一行": ("newline", ""), "另起一行": ("newline", ""),
     "空格": ("key", "space"), "退格": ("key", "backspace"), "删一个字": ("key", "backspace"),
-    "删掉一个字": ("key", "backspace"), "tab": ("key", "tab"), "制表符": ("key", "tab"),
+    "删掉一个字": ("key", "backspace"),
+    # 先说"全选"再说"删除"：删掉选中的字（没选中就删一个字）
+    "删除": ("key", "backspace"), "删掉": ("key", "backspace"), "删除选中": ("key", "backspace"),
+    "删掉选中的": ("key", "backspace"), "tab": ("key", "tab"), "制表符": ("key", "tab"),
     "撤销": ("phone", "undo"), "撤回": ("phone", "undo"), "删掉上一句": ("phone", "undo"),
     "删除上一句": ("phone", "undo"), "撤销上一句": ("phone", "undo"), "撤回上一句": ("phone", "undo"),
     "上一句不要了": ("phone", "undo"), "删掉刚才那句": ("phone", "undo"), "删掉这句": ("phone", "undo"),
