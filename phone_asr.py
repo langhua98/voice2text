@@ -406,6 +406,7 @@ class AudioSession:
         self.on_final = on_final
         self.q = queue.Queue()
         self.drop_flag = False
+        self.aborted = False            # 按了停止：剩下的声音不识别，结果也不交出去
         self.on_level = None            # 每段声音的大小 0~1（悬浮条音量条用）
         threading.Thread(target=self._worker, daemon=True).start()
 
@@ -416,6 +417,11 @@ class AudioSession:
             self.on_level(min(1.0, float(np.sqrt(np.mean(pcm * pcm))) * 14))
 
     def stop(self):
+        self.q.put(None)
+
+    def abort(self):
+        """按了停止：马上结束，排着队的声音和正在识别的都不要了"""
+        self.aborted = True
         self.q.put(None)
 
     def drop(self):
@@ -447,8 +453,12 @@ class AudioSession:
                     samples = hist[a:min(b, len(hist))]
                 vad.pop()
                 last_end = seg_end
+                if self.aborted:
+                    return
                 text = eng.recognize(samples)
                 shown = ""
+                if self.aborted:
+                    return
                 if text:
                     self.on_final(text)
                 else:
@@ -456,6 +466,8 @@ class AudioSession:
 
         while True:
             chunk = self.q.get()
+            if self.aborted:
+                return
             if chunk is None:
                 if len(buf):
                     vad.accept_waveform(buf)
@@ -483,6 +495,8 @@ class AudioSession:
                 last_partial_at = now
                 start = max(last_end - pad_a, total - 25 * SAMPLE_RATE, hist_off)
                 text = eng.recognize(hist[start - hist_off:])
+                if self.aborted:
+                    return
                 if text and text != shown:
                     shown = text
                     self.on_partial(text)

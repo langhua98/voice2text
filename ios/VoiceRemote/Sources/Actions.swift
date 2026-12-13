@@ -263,6 +263,25 @@ extension ContentView {
         }
     }
 
+    /// 按了停止（轻点结束、灵动岛的「结束」、捏耳机、扣下手机）：不管在干什么，马上停。
+    /// 没识别完的不要了，电脑也不再打字、不再改字；已经实时打到电脑上的半句留着，也记进历史
+    func haltMic() {
+        let pc = usePC && recorder.running
+        let ph = !usePC && speech.running
+        guard pc || ph else { stopMic(); return }
+        link.audioHalt()                     // 先让电脑停，再关麦克风（关麦时剩下的一点声音电脑会扔掉）
+        let realtime = UserDefaults.standard.object(forKey: "realtime") as? Bool ?? true
+        let shown = pc ? pcCurrent : (realtime ? speech.current : "")
+        if pc { recorder.stop() } else { speech.halt() }
+        pcCurrent = ""
+        awaiting = false
+        let t = shown.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty {
+            appendLine(Line(text: t))
+            tailIntact = false               // 半句话，不能当整句撤销
+        }
+    }
+
     /// 电脑识别的结果
     func handleServer(_ m: Link.ServerMessage) {
         switch m {

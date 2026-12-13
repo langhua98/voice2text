@@ -202,7 +202,7 @@ struct ContentView: View {
             if phase == .active || headsetCtl.active, ListenRequest.take() { requestListen() }
         }
         .onReceive(NotificationCenter.default.publisher(for: ListenRequest.stopNote)) { _ in
-            if micRunning { stopMic(wait: true) }     // 灵动岛 / 锁屏上点了「结束」
+            if micRunning { haltMic() }               // 灵动岛 / 锁屏上点了「结束」：马上停
         }
         .onReceive(recorder.meter.$level) { v in if usePC { island.update(level: v) } }
         .onReceive(speech.meter.$level) { v in if !usePC { island.update(level: v) } }
@@ -288,7 +288,7 @@ struct ContentView: View {
         // 扣下手机暂停、拿起来接着听
         flip.onFaceDown = {
             guard micRunning, pressStart == nil else { return }   // 只管"轻点一直听"，按住说话的不管
-            stopMic(wait: true)
+            haltMic()
             pausedByFlip = true
             UIApplication.shared.isIdleTimerDisabled = true      // 屏幕别锁，拿起来才能接着听
             flipToken += 1
@@ -304,7 +304,7 @@ struct ContentView: View {
         }
         // 捏一下耳机：开始 / 结束说话
         headsetCtl.onToggle = {
-            if micRunning { stopMic(wait: true) } else { startMic() }
+            if micRunning { haltMic() } else { startMic() }
         }
         // Apple Watch 上说的话：打到电脑上
         watch.onText = { t in

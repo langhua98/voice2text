@@ -250,7 +250,7 @@ extension ContentView {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(micRunning ? "结束说话" : "开始说话")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { micRunning ? stopMic(wait: true) : startMic() }
+        .accessibilityAction { micRunning ? haltMic() : startMic() }
         // 读屏时划不了：上下划选这几个动作代替手势
         .accessibilityAction(named: "撤销上一句") { undo() }
         .accessibilityAction(named: "换行") { pressKey("newline") }
@@ -292,7 +292,7 @@ extension ContentView {
             return
         }
         if pressWasRunning {
-            stopMic(wait: true)               // 一直听的时候轻点：结束
+            haltMic()                         // 一直听的时候轻点：马上停
         } else if held >= 0.35 {
             stopMic(wait: true)               // 按住说话：松开结束
         }                                     // 轻点：一直听

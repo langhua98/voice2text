@@ -13,6 +13,7 @@
     AUDIO START 16000        开始发声音（16kHz 单声道 16 位 PCM），由电脑识别 + AI 纠错
     A <base64>               一段声音（建议每 100 毫秒一段）
     AUDIO STOP               不说了，电脑把最后一句收尾
+    AUDIO HALT               按了停止：马上停，没识别完的声音扔掉，不再打字、不再改字（已经打上去的留着）
   电脑 -> 手机（只在电脑识别时）
     S P <文字>               正在说的这句，实时更新
     S F <编号> <文字>        这句说完了（已经打到电脑上）
@@ -978,6 +979,16 @@ class PhoneBridge:
                         session.stop()
                         self.sessions.discard(session)
                         session = None
+                    elif arg.startswith("HALT"):
+                        if session:
+                            session.abort()
+                            self.sessions.discard(session)
+                            session = None
+                        self.region.reset()        # 还在等纠错的句子不改了
+                        self.typer.typed = ""      # 已经打上去的半句留着，下一句别把它删掉
+                        self.text_skip = False
+                        self._forget_last()
+                        self.on_event("partial", "")
                 elif cmd == "P":
                     text = _unescape(arg)
                     self.region.reset()

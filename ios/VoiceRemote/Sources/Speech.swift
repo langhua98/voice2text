@@ -115,6 +115,26 @@ final class Speech: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    /// 按了停止：马上停，正在说的这句不再发出去（返回已经显示出来的半句）
+    @discardableResult
+    func halt() -> String {
+        guard running else { return "" }
+        meter.level = 0
+        running = false
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        UIApplication.shared.isIdleTimerDisabled = false
+        silenceWork?.cancel()
+        gen += 1                     // 旧任务迟到的结果直接丢掉
+        task?.cancel()
+        task = nil
+        request = nil
+        let t = current
+        current = ""
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        return t
+    }
+
     /// 不要正在说的这句了，重新开始听
     func dropSentence() {
         silenceWork?.cancel()

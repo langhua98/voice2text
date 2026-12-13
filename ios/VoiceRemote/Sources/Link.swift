@@ -535,6 +535,8 @@ final class Link: ObservableObject {
     func audio(_ pcm: Data) { send("A " + pcm.base64EncodedString()) }
     /// 不说了，电脑把最后一句收尾
     func audioStop() { send("AUDIO STOP") }
+    /// 按了停止：电脑马上停，没识别完的声音不要了，也不再打字、不再改字
+    func audioHalt() { send("AUDIO HALT") }
 
     /// 识别中的整句（会不断变化）
     func partial(_ text: String) { send("P " + Link.escape(text)) }
