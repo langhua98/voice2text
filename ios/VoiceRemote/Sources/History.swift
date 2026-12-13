@@ -1,0 +1,159 @@
+import SwiftUI
+import UIKit
+
+// 历史记录列表
+extension ContentView {
+    // MARK: 历史记录：最新一句最亮，越往上越淡；隔了 5 分钟以上插一个时间；点一下选中并复制
+    /// 第 i 句前面要不要插时间（和上一句隔了 5 分钟以上，或者是第一句）
+    func divider(at i: Int) -> String? {
+        guard let t = history[i].t else { return nil }
+        if i > 0, let p = history[i - 1].t, t - p < 300 { return nil }
+        let d = Date(timeIntervalSince1970: t)
+        let cal = Calendar.current
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        if cal.isDateInToday(d) { f.dateFormat = "HH:mm" }
+        else if cal.isDateInYesterday(d) { f.dateFormat = "昨天 HH:mm" }
+        else { f.dateFormat = "M月d日 HH:mm" }
+        return f.string(from: d)
+    }
+
+    func timeDivider(_ s: String) -> some View {
+        Text(s)
+            .font(.system(size: S(11), weight: .medium))
+            .foregroundStyle(Palette.sec.opacity(0.8))
+            .frame(maxWidth: .infinity)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+            .accessibilityLabel("时间 " + s)
+    }
+
+    var historyList: some View {
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 4) {
+                        if history.isEmpty {
+                            Text("按住下面的蓝色板说话")
+                                .font(.system(size: S(15)))
+                                .foregroundStyle(Palette.sec.opacity(0.7))
+                                .frame(maxWidth: .infinity)
+                                .padding(.bottom, 40)
+                        }
+                        ForEach(Array(history.enumerated()), id: \.element.id) { i, line in
+                            if let d = divider(at: i) { timeDivider(d) }
+                            historyRow(line, age: history.count - 1 - i)
+                        }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 40)
+                    .padding(.bottom, 10)
+                    .frame(minHeight: geo.size.height, alignment: .bottom)
+                    .contentShape(Rectangle())
+                    .onTapGesture { finishTyping() }   // 点空白处收起键盘
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
+                                             .init(color: .black, location: 0.3)],
+                                     startPoint: .top, endPoint: .bottom))
+                .onAppear { proxy.scrollTo("end", anchor: .bottom) }
+                .onChange(of: history.count) { _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
+                .onChange(of: typing) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("end", anchor: .bottom) }
+                }
+                // 下面多了 / 少了剪贴板那一栏：记录跟着滚到底，最后一句不被压住
+                .onChange(of: clipAvailable) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+                    }
+                }
+                .onChange(of: geo.size.height) { _ in proxy.scrollTo("end", anchor: .bottom) }
+            }
+        }
+    }
+
+    /// age：倒数第几句（0 = 最新）。最新一句亮白，越旧越淡，最淡到一半
+    func historyRow(_ line: Line, age: Int) -> some View {
+        let sel = selectedID == line.id
+        let flashing = flashIDs.contains(line.id)
+        let isLast = age == 0
+        let open = openFixIDs.contains(line.id)
+        let fade = max(0.5, 1.0 - Double(age) * 0.1)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(line.text)
+                    .font(.system(size: S(isLast ? 16 : 15), weight: isLast ? .medium : .regular))
+                    .foregroundStyle(Palette.fg.opacity(sel ? 1 : fade * (isLast ? 1 : 0.82)))
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let n = line.count, n > 1 {
+                    Text("×\(n)")
+                        .font(.system(size: S(11), weight: .bold))
+                        .foregroundStyle(Palette.sec)
+                        .padding(.horizontal, 5)
+                        .background(Capsule().fill(Palette.fg.opacity(0.1)))
+                        .fixedSize()
+                        .accessibilityLabel("说了 \(n) 遍")
+                }
+                if line.fixed == true {
+                    // 纠正过：小图标，点一下看改了哪里
+                    Button {
+                        if open { openFixIDs.remove(line.id) } else { openFixIDs.insert(line.id) }
+                    } label: {
+                        Image(systemName: open ? "sparkles" : "sparkle")
+                            .font(.system(size: S(11), weight: .bold))
+                            .foregroundStyle(Palette.yellow)
+                            .frame(width: 22, height: 18)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(open ? "收起纠正前的样子" : "AI 纠正过，看纠正前的样子")
+                }
+                Spacer(minLength: 0)
+                if sel {
+                    Label("已复制", systemImage: "checkmark")
+                        .font(.system(size: S(11.5), weight: .semibold))
+                        .foregroundStyle(Palette.blue)
+                        .fixedSize()
+                }
+            }
+            if open, let o = line.orig, o != line.text {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text("原来")
+                        .font(.system(size: S(10), weight: .bold))
+                        .foregroundStyle(Palette.yellow)
+                    Text(o)
+                        .font(.system(size: S(13)))
+                        .strikethrough(true, color: Palette.sec)
+                        .foregroundStyle(Palette.sec)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(sel ? Palette.blue.opacity(0.2) : flashing ? Palette.yellow.opacity(0.12) : Color.clear))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(sel ? Palette.blue.opacity(0.55) : Color.clear, lineWidth: 1))
+        .contentShape(Rectangle())
+        .onTapGesture { select(line) }
+        .contextMenu {
+            Button { select(line) } label: { Label("复制", systemImage: "doc.on.doc") }
+            if isLast && tailIntact {
+                Button { beginEdit(line) } label: { Label("修改（电脑上跟着改）", systemImage: "pencil") }
+            }
+            Button { sendText(line.text) } label: { Label("再发一次到电脑", systemImage: "arrow.up.circle") }
+            Button { addPhrase(line.text) } label: { Label("加入常用短语", systemImage: "text.bubble") }
+            Button(role: .destructive) { history.removeAll { $0.id == line.id } } label: {
+                Label("从记录里删掉", systemImage: "trash")
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: sel)
+        .animation(.easeInOut(duration: 0.3), value: flashing)
+        .animation(.easeInOut(duration: 0.2), value: open)
+    }
+}
