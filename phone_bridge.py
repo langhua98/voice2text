@@ -25,6 +25,7 @@
     S T <说明>                       给手机弹一个提示（不是出错）
     S H ip,ip,...                    电脑所有地址（局域网 + Tailscale），手机记下来，在外面也能连
     S I <base64 JPEG>                整个屏幕的截图（手机发 SHOT 要的）
+    S B <文字>                       电脑上刚复制的文字（手机剪贴板那一栏显示，点一下复制到手机）
     S V <版本号>                     电脑端版本（代码提交次数），连上就发；只用来显示，不一样也能用
     S X snipdone\t                   框选截图结束了（截完 / Esc / 点了别处），手机的"退出截屏"变回"截屏"
     S R <原句>\t<新句>\t<说的话>      语音改字："把 A 改成 B" 改好了
@@ -34,6 +35,7 @@
     CFG style 0|1                     按软件自动调整标点 关/开
     SHOT                             截整个屏幕发到手机（正在框选截图的先退出）
     VER <版本号>                      手机 App 版本，连上就发（老 App 不发 = 版本 0）
+    FB / FC / FE                      发照片、文件（分块，见 file_recv.py）：存到「下载\手机发来的」，粘贴到当前窗口
     CFG admin 0|1                     电脑切到普通 / 管理员身份（会重开电脑端，手机自动重连）
 手机通过扫电脑窗口里的二维码（v2t://connect?h=IP,IP&p=端口&c=配对码&n=电脑名）拿到连接信息。
 """
@@ -50,6 +52,7 @@ import urllib.parse
 import input_watch
 import smart
 from phone_asr import AudioSession, Corrector, Region
+import file_recv
 from version import get as _get_version, phone_latest as _phone_latest
 
 VERSION = _get_version()          # 电脑端版本号 = 代码提交次数
@@ -408,6 +411,7 @@ class PhoneBridge:
         self.paused = False                    # 暂停接收：手机发来的字和按键都不打
         self.pause_told = False                # 暂停后已经告诉过手机了
         self.sessions = set()                  # 正在收音的会话（暂停时停掉）
+        self.files = file_recv.FileReceiver()  # 手机发来的照片、文件
         self._apply_smart()
 
     def _apply_smart(self):
@@ -629,6 +633,26 @@ class PhoneBridge:
 
         threading.Thread(target=run, daemon=True).start()
 
+    def _got_file(self, conn, path):
+        """手机发来的文件收好了：放进剪贴板，粘贴到当前窗口（暂停接收时只存不贴）"""
+        name = os.path.basename(path)
+        kind = "照片" if file_recv.is_image(path) else "文件"
+        if self.paused:
+            self._send(conn, "S T " + _escape("电脑暂停接收：%s存在 下载\手机发来的" % kind))
+            return
+        from winapi import set_clipboard_files
+        dib = file_recv.dib_of(path) if file_recv.is_image(path) else None
+        if not set_clipboard_files([path], dib):
+            self._send(conn, "S T " + _escape("%s存好了，但剪贴板被占用，没粘贴：%s" % (kind, name)))
+            return
+        self.region.reset()
+        self.text_skip = False
+        self._forget_last()
+        time.sleep(0.05)
+        self.typer.key("paste")
+        self._send(conn, "S T " + _escape("%s已贴到电脑：%s" % (kind, name)))
+        self.on_event("command", "收到%s · 已粘贴" % kind)
+
     def _send_screen(self, conn):
         """手机要看电脑屏幕：正在框选截图的先退出，截整个屏幕（鼠标所在那块）发给手机"""
         def run():
@@ -790,9 +814,30 @@ class PhoneBridge:
         threading.Thread(target=self._serve, daemon=True).start()
         threading.Thread(target=self._watch_ips, daemon=True).start()
         threading.Thread(target=self._watch_focus, daemon=True).start()
+        threading.Thread(target=self._watch_clipboard, daemon=True).start()
         threading.Thread(target=self._check_llm, daemon=True).start()  # 提前把纠错模型加载好
         if not input_watch.start(self.typer.user_input):
             self.on_event("error", "没能监听键盘鼠标：说话时请别动键盘鼠标，免得删错字")
+
+    def _watch_clipboard(self):
+        """电脑上复制了文字：发给手机，手机的剪贴板那一栏显示出来，点一下就复制到手机上"""
+        from winapi import clipboard_seq, get_clipboard_text
+        last = clipboard_seq()
+        while True:
+            time.sleep(0.5)
+            try:
+                seq = clipboard_seq()
+                if seq == last:
+                    continue
+                last = seq
+                c = self.client
+                if not c:
+                    continue
+                t = (get_clipboard_text() or "").strip()
+                if t:
+                    self._send(c, "S B " + _escape(t[:5000]))
+            except Exception:
+                pass
 
     def _watch_ips(self):
         # 换了 WiFi、IP 变了：二维码跟着更新，手机重新扫就能连
@@ -971,6 +1016,27 @@ class PhoneBridge:
                         msg = self.on_admin(v.strip() == "1")
                         if msg:
                             self._send(conn, "S T " + _escape(msg))
+                elif cmd == "FC":                    # 文件的一块（发文件时最多，放前面）
+                    fid, _, b64 = arg.partition(" ")
+                    try:
+                        self.files.chunk(fid, b64)
+                    except (ValueError, OSError):       # 这块坏了：整个文件作废，FE 时告诉手机
+                        self.files.abort(fid)
+                elif cmd == "FB":
+                    head, _, fname = arg.partition("\t")
+                    fid, _, size = head.partition(" ")
+                    try:
+                        err = self.files.begin(fid, int(size) if size.isdigit() else 0, _unescape(fname))
+                    except OSError as e:
+                        err = "电脑存不了文件：%s" % e
+                    if err:
+                        self._send(conn, "S T " + _escape(err))
+                elif cmd == "FE":
+                    path, err = self.files.end(arg.strip())
+                    if err:
+                        self._send(conn, "S T " + _escape(err))
+                    else:
+                        self._got_file(conn, path)
                 elif cmd == "SHOT":
                     self._send_screen(conn)
                 elif cmd == "VER":
@@ -983,6 +1049,7 @@ class PhoneBridge:
             if session:
                 session.stop()
                 self.sessions.discard(session)
+            self.files.abort()                       # 没收完的文件丢掉
             with self.lock:
                 mine = self.client is conn
                 if mine:

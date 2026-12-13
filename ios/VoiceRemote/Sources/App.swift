@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -22,6 +23,7 @@ struct Line: Identifiable, Codable, Equatable {
     var t: Double? = Date().timeIntervalSince1970   // 什么时候说的（老记录没有）
     var orig: String? = nil    // 纠错前的样子（点开对比用）
     var count: Int? = nil      // 连着说了几遍一样的（显示 ×2）
+    var kind: String? = nil    // 不是说的话：clip 手机剪贴板发的 / pcclip 从电脑复制来的 / photo 照片 / file 文件
 }
 
 /// 配色：颜色只用来表示状态，按钮都是石墨灰
@@ -125,6 +127,12 @@ struct ContentView: View {
     @State var clipText = ""                    // 剪贴板里的字（预览用）
     @State var clipReadCount = -1               // 这次的剪贴板已经读过了，别反复读（每读一次 iOS 可能问一次）
     @AppStorage("clipPreview") var clipPreview = true
+    @State var pcClip = ""                      // 电脑上刚复制的文字（S B），显示在剪贴板那一栏
+    // 发照片、文件给电脑
+    @State var showPhotoPicker = false
+    @State var showFileImporter = false
+    @State var photoItems: [PhotosPickerItem] = []
+    @State var upload: (name: String, progress: Double)?   // 正在发的文件和进度
 
     // 截屏：点一次开始框选截图，再点一次退出截图（Esc）
     @State var snipping = false

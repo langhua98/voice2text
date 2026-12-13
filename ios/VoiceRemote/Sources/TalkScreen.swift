@@ -52,14 +52,14 @@ extension ContentView {
 
     // MARK: 说话页
     var talkView: some View {
-        VStack(spacing: 0) {
+        attachSheets(VStack(spacing: 0) {
             topBar
             historyList
             controls
                 .opacity(link.isConnected ? 1 : 0.5)
                 .saturation(link.isConnected ? 1 : 0.2)
                 .animation(.easeInOut(duration: 0.3), value: link.isConnected)
-        }
+        })
     }
 
     /// 顶部：设置 · 实时状态（像微信的「对方正在输入…」）· 断开

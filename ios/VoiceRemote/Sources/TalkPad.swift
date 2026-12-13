@@ -13,7 +13,9 @@ extension ContentView {
                     .padding(.bottom, 8)
                     .padding(.horizontal, 16)
             }
-            if clipAvailable && !typing && link.isConnected { clipChip }
+            if upload != nil { uploadChip }
+            if !pcClip.isEmpty && !typing && link.isConnected { pcClipChip }   // 电脑上刚复制的，比手机剪贴板新
+            else if clipAvailable && !typing && link.isConnected { clipChip }
             inputBox
             if !typing && bigPad {
                 // 大说话板：整块都是说话板，盲操作也不会按错
@@ -133,11 +135,13 @@ extension ContentView {
                 }
             }
             .padding(.leading, 16)
-            .padding(.trailing, 58)
+            .padding(.trailing, 106)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onTapGesture { if !typing { startTyping() } }
 
+            HStack(spacing: 8) {
+            attachButton
             Button { typing ? finishTyping() : startTyping() } label: {
                 Image(systemName: typing ? "keyboard.chevron.compact.down" : "keyboard")
                     .font(.system(size: S(18), weight: .medium))
@@ -145,8 +149,9 @@ extension ContentView {
                     .frame(width: 40, height: 40)
             }
             .buttonStyle(KeyCap(radius: 12))
-            .padding(.trailing, 8)
             .accessibilityLabel(typing ? "收起键盘" : "打字")
+            }
+            .padding(.trailing, 8)
         }
         .frame(height: st == .ready && !typing ? 44 : 58)
         .background(

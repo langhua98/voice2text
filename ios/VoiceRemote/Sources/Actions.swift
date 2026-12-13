@@ -111,7 +111,7 @@ extension ContentView {
             return
         }
         stopMic()
-        sendText(s)
+        sendText(s, kind: "clip")
     }
 
     // MARK: 小工具
@@ -123,9 +123,9 @@ extension ContentView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if selectedID == id { selectedID = nil } }
     }
 
-    func sendText(_ text: String) {
+    func sendText(_ text: String, kind: String? = nil) {
         link.final(text)
-        appendLine(Line(text: text))
+        appendLine(Line(text: text, kind: kind))
         tailIntact = true
         markSent(text)
     }
@@ -297,6 +297,8 @@ extension ContentView {
             showToast(t)
         case .pcVersion(let v):
             pcVersion = v
+        case .pcClip(let t):
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { pcClip = t }
         case .screen(let d):
             shotLoading = false
             if let img = UIImage(data: d) {

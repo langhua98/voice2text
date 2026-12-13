@@ -55,6 +55,7 @@ final class Link: ObservableObject {
         case adminState(String)                      // S A：电脑身份 on / off / setup
         case tip(String)                             // S T：电脑发来的提示（不是出错）
         case pcVersion(Int)                          // S V：电脑端版本号（代码提交次数）
+        case pcClip(String)                          // S B：电脑上刚复制的文字
         case screen(Data)                            // S I：电脑整个屏幕的截图（JPEG）
     }
 
@@ -510,6 +511,8 @@ final class Link: ObservableObject {
             }
         case "I":
             if let d = Data(base64Encoded: String(rest).trimmingCharacters(in: .whitespaces)) { onMessage(.screen(d)) }
+        case "B":
+            onMessage(.pcClip(Link.unescape(String(rest))))
         case "V":
             onMessage(.pcVersion(Int(String(rest).trimmingCharacters(in: .whitespaces)) ?? 0))
         case "F", "C":
@@ -552,6 +555,35 @@ final class Link: ObservableObject {
 
     /// 要电脑整个屏幕的截图（电脑回 S I）
     func requestScreen() { send("SHOT") }
+
+    private var fileSeq = 0
+    /// 发一个文件（照片、文件）给电脑：分成 48KB 一块发，电脑存好后粘贴到当前窗口，回一条 S T。
+    /// progress 在主线程回调 0~1；连接断了返回 false
+    @discardableResult
+    func sendFile(name: String, data: Data, progress: @escaping (Double) -> Void) -> Bool {
+        guard isConnected, let c = conn else { return false }
+        fileSeq += 1
+        let id = fileSeq
+        let chunk = 48 * 1024
+        let total = max(1, (data.count + chunk - 1) / chunk)
+        DispatchQueue.global(qos: .userInitiated).async {
+            func line(_ s: String, _ done: (() -> Void)? = nil) {
+                c.send(content: (s + "\n").data(using: .utf8), completion: .contentProcessed { _ in done?() })
+            }
+            line("FB \(id) \(data.count)\t" + Link.escape(name))
+            var sent = 0
+            var off = 0
+            while off < data.count {
+                let part = data.subdata(in: off..<min(off + chunk, data.count))
+                line("FC \(id) " + part.base64EncodedString()) {
+                    DispatchQueue.main.async { sent += 1; progress(Double(sent) / Double(total)) }
+                }
+                off += chunk
+            }
+            line("FE \(id)") { DispatchQueue.main.async { progress(1) } }
+        }
+        return true
+    }
 
     private func send(_ line: String) {
         guard isConnected else { return }

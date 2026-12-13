@@ -68,6 +68,11 @@ extension ContentView {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proxy.scrollTo("end", anchor: .bottom) }
                 }
                 // 下面多了 / 少了剪贴板那一栏：记录跟着滚到底，最后一句不被压住
+                .onChange(of: pcClip.isEmpty) { _ in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        withAnimation { proxy.scrollTo("end", anchor: .bottom) }
+                    }
+                }
                 .onChange(of: clipAvailable) { _ in
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                         withAnimation { proxy.scrollTo("end", anchor: .bottom) }
@@ -76,6 +81,28 @@ extension ContentView {
                 .onChange(of: geo.size.height) { _ in proxy.scrollTo("end", anchor: .bottom) }
             }
         }
+    }
+
+    /// 不是说的话：前面一个小标签说明从哪儿来的
+    func kindTag(_ k: String) -> some View {
+        let (icon, word, c): (String, String, Color) = {
+            switch k {
+            case "photo": return ("photo", "照片", Palette.green)
+            case "file": return ("doc", "文件", Palette.green)
+            case "pcclip": return ("desktopcomputer", "电脑复制", Palette.blue)
+            default: return ("doc.on.clipboard", "剪贴板", Palette.sec)
+            }
+        }()
+        return HStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: S(9.5), weight: .bold))
+            Text(word).font(.system(size: S(10.5), weight: .semibold))
+        }
+        .foregroundStyle(c)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(c.opacity(0.14)))
+        .fixedSize()
+        .accessibilityLabel(word)
     }
 
     /// age：倒数第几句（0 = 最新）。最新一句亮白，越旧越淡，最淡到一半
@@ -87,6 +114,7 @@ extension ContentView {
         let fade = max(0.5, 1.0 - Double(age) * 0.1)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let k = line.kind { kindTag(k) }
                 Text(line.text)
                     .font(.system(size: S(isLast ? 16 : 15), weight: isLast ? .medium : .regular))
                     .foregroundStyle(Palette.fg.opacity(sel ? 1 : fade * (isLast ? 1 : 0.82)))
