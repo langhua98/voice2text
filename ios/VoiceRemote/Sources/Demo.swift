@@ -5,7 +5,7 @@ import SwiftUI
 enum Demo {
     static let args = ProcessInfo.processInfo.arguments
     static var on: Bool { args.contains("-demo") }
-    /// -shot 后面那个词：talk（默认）/ settings / pcclip / clip / phrases / empty / listen
+    /// -shot 后面那个词：talk（默认）/ settings / pcclip / clip / phrases / empty / listen / settings-bottom / help
     static var shot: String {
         if let i = args.firstIndex(of: "-shot"), i + 1 < args.count { return args[i + 1] }
         return "talk"
@@ -34,7 +34,10 @@ extension ContentView {
         link.rtt = 0.04
         link.state = .connected("书房电脑")
         switch Demo.shot {
-        case "settings": DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showSettings = true }
+        case "settings", "settings-bottom": DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showSettings = true }
+        case "help":
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showSettings = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { showHelp = true }
         case "phrases": DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showPhrases = true }
         case "pcclip": pcClip = "https://github.com/langhua98/voice2text"
         case "clip": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { clipText = "地址：纽约第五大道 350 号"; clipAvailable = true }

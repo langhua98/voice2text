@@ -89,6 +89,7 @@ struct ContentView: View {
     @State var everConnected = false            // 这次打开后连上过：断线时留在说话页显示「正在重连…」
     @State var justLinked = false               // 断线后刚连回来：顶部胶囊亮一下绿色「已连上」
     @State var showSettings = false
+    @State var showHelp = false                 // 设置里的「使用帮助」
     @State var showScanner = false
     @State var confirmDisconnect = false
     @State var showPhrases = false

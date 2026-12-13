@@ -76,6 +76,11 @@ jobs:
           shot 10-connect-light -appearance light
           shot 11-listen        -demo -appearance dark -shot listen
           shot 12-listen-light  -demo -appearance light -shot listen
+          BIG="-UIPreferredContentSizeCategoryName UICTContentSizeCategoryXXL"   # 大字号，和你手机上的设置差不多
+          shot 13-settings-big  -demo -appearance dark -shot settings $BIG
+          shot 14-settings-bottom -demo -appearance dark -shot settings-bottom $BIG
+          shot 15-help          -demo -appearance dark -shot help $BIG
+          shot 16-talk-big      -demo -appearance dark $BIG
           ls -la shots
 
       - name: 传到 Release ui-shots
