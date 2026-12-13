@@ -284,7 +284,6 @@ extension ContentView {
         if !link.isConnected { return everConnected ? "正在重连…" : "连接中…" }
         if justLinked { return "已连上" }
         if micRunning { return "正在听…" }
-        if awaiting { return "识别中…" }
         if showSent { return "已发送" }
         return pcName.isEmpty ? "电脑" : pcName
     }

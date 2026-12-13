@@ -264,15 +264,10 @@ extension ContentView {
         if usePC { recorder.start() } else { speech.start() }
     }
 
-    /// wait：电脑识别时，松开后等电脑把这句最后的结果发回来（最多 3 秒）
-    func stopMic(wait: Bool = false) {
-        let pending = usePC && recorder.running && !pcCurrent.isEmpty
+    /// 停止收音，界面马上回到平时的样子；电脑识别时，这句最后的结果过一会儿（约 0.3 秒）自己发回来
+    func stopMic() {
         recorder.stop()
         speech.stop()
-        if wait && pending {
-            awaiting = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { awaiting = false }
-        }
     }
 
     /// 按了停止（轻点结束、灵动岛的「结束」、捏耳机、扣下手机）：不管在干什么，马上停。
@@ -286,7 +281,6 @@ extension ContentView {
         let shown = pc ? pcCurrent : (realtime ? speech.current : "")
         if pc { recorder.stop() } else { speech.halt() }
         pcCurrent = ""
-        awaiting = false
         let t = shown.trimmingCharacters(in: .whitespaces)
         if !t.isEmpty {
             appendLine(Line(text: t))
@@ -302,7 +296,6 @@ extension ContentView {
             serverError = nil
         case .final(let id, let t):
             pcCurrent = ""
-            awaiting = false
             serverError = nil
             if !t.isEmpty {
                 appendLine(Line(text: t, sid: id))
@@ -324,7 +317,6 @@ extension ContentView {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { flashIDs.remove(uid) }
         case .error(let e):
             serverError = e
-            awaiting = false
             recorder.stop()
         case .windowAdmin(let a):
             targetAdmin = a
@@ -398,7 +390,6 @@ extension ContentView {
     /// 语音命令 / 语音改字那句话本身不算记录：手机识别时它已经进了记录，删掉；电脑识别时清掉正在说的
     func dropSpoken(_ spoken: String) {
         pcCurrent = ""
-        awaiting = false
         if !usePC, let last = history.last, last.text == spoken { history.removeLast() }
     }
 

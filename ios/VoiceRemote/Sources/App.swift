@@ -103,7 +103,6 @@ struct ContentView: View {
     @State var lastSent = ""                    // 刚打到电脑上的这句（绿色时显示）
     @State var showSent = false
     @State var sentToken = 0
-    @State var awaiting = false                 // 松开后等电脑给出这句的最后结果
 
     // 说话板：按住说话、松开结束；轻点一直听，再点结束
     @State var pressStart: Date?
@@ -251,7 +250,6 @@ struct ContentView: View {
             } else {
                 stopMic()
                 pcCurrent = ""
-                awaiting = false
                 finishTyping()
             }
         }

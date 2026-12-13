@@ -159,7 +159,7 @@ extension ContentView {
     }
 
     var talkState: TalkState {
-        if micRunning || awaiting { return .listening }
+        if micRunning { return .listening }
         return .ready
     }
 
@@ -189,8 +189,7 @@ extension ContentView {
         switch st {
         case .ready, .sent: big = "按住说话"; small = ""
         case .listening:
-            if awaiting && !micRunning { big = "识别中…"; small = "马上就好" }
-            else { big = holding ? "正在听…" : "一直在听"; small = holding ? "松开结束" : "轻点结束 · 扣下手机暂停" }
+            big = holding ? "正在听…" : "一直在听"; small = holding ? "松开结束" : "轻点结束 · 扣下手机暂停"
         }
         return ZStack {
             PadFill(colors: colors, radius: 30)
@@ -290,7 +289,7 @@ extension ContentView {
         if pressWasRunning {
             haltMic()                         // 一直听的时候轻点：马上停
         } else if held >= 0.35 {
-            stopMic(wait: true)               // 按住说话：松开结束
+            stopMic()                         // 按住说话：松开马上停（说话板立刻变回蓝色，最后几个字电脑照样打出来）
         }                                     // 轻点：一直听
         if pressWasRunning || held >= 0.35 {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
