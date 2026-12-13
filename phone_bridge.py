@@ -915,11 +915,13 @@ class PhoneBridge:
                 if seq == last:
                     continue
                 last = seq
-                c = self.client
-                if not c:
-                    continue
                 t = (get_clipboard_text() or "").strip()
-                if t:
+                if not t:
+                    continue
+                # 记下来：手机这会儿没连着（App 在后台、锁屏）的话，等它连上再补发
+                self.clip_last = (t[:5000], time.time(), self.client)
+                c = self.client
+                if c:
                     self._send(c, "S B " + _escape(t[:5000]))
             except Exception:
                 pass
@@ -986,6 +988,11 @@ class PhoneBridge:
             self._send(conn, "S V %d" % VERSION)
             self._send(conn, "S U %d" % PHONE_LATEST)   # 最新手机安装包的版本：手机比它旧就在顶部提示一下
             self._send(conn, "S H " + ",".join(all_ips()))   # 电脑所有地址（含 Tailscale）：手机记下，出门也能连
+            # 两分钟内电脑上复制过字、但当时手机没连着（或是断了又连上）：补发一次，手机上剪贴板那一栏照样出来
+            cl = getattr(self, "clip_last", None)
+            if cl and time.time() - cl[1] < 120 and cl[2] is not conn:
+                self.clip_last = (cl[0], cl[1], conn)
+                self._send(conn, "S B " + _escape(cl[0]))
             # 手机 3 秒内没报版本：是加版本号之前的老 App，当作版本 0
             threading.Timer(3, lambda c=conn: self._phone_version(c, None)).start()
             self.corrector.warm()   # 模型闲置被释放了的话，趁手机刚连上先加载回来
