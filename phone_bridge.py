@@ -259,7 +259,7 @@ def _config_path():
     return os.path.join(d, "phone.json")
 
 
-DEFAULTS = {"correct": True, "model": "qwen3.5:latest", "words": [],
+DEFAULTS = {"correct": True, "model": "macbert", "words": [],
             "auto_style": True,      # 按软件自动调整标点
             "para_gap": 6,           # 写文档时停顿超过这么多秒，下一句另起一段（0 = 不分段）
             "learned": {},           # "错词|对词" -> 改过几次
@@ -296,6 +296,10 @@ def load_config():
         if not isinstance(cfg.get(k, v), type(v)) and not (isinstance(v, (int, float)) and isinstance(cfg.get(k), (int, float))):
             cfg[k] = v                    # 类型不对（手改坏了）：用默认值
         cfg.setdefault(k, json.loads(json.dumps(v)))   # 复制一份，免得改到 DEFAULTS
+    if not cfg.get("csc_v1"):
+        # 以前默认用 Ollama 大模型纠错（占满核显，打字的窗口都卡）：升级后换成 MacBERT，只换一次，之后听你的
+        cfg["model"], cfg["csc_v1"] = "macbert", True
+        save_config(cfg)
     code = str(cfg.get("code", ""))
     if not (len(code) == 6 and code.isdigit()):
         cfg["code"] = "%06d" % random.SystemRandom().randint(0, 999999)

@@ -392,14 +392,14 @@ kbd { font: inherit; font-size: 12px; font-weight: 600; color: var(--text); back
     <!-- 纠错 -->
     <section class="page" id="p-fix">
       <h1>AI 纠错</h1>
-      <div class="sub">手机只收音、由这台电脑识别时，每句说完交给本机 Ollama 里的大模型改同音错字，改好后自动替换电脑上已经打出的字。全程不联网。</div>
+      <div class="sub">手机只收音、由这台电脑识别时，每句说完自动改同音错字，改好后替换电脑上已经打出的字。默认用 MacBERT：处理器上十几毫秒改完，不占显卡；也可以换成 Ollama 里的大模型。全程不联网。</div>
       <div class="card">
         <div class="set">
           <div class="t"><b>AI 纠错</b><span id="fixStatus">检查中…</span></div>
           <label class="sw"><input type="checkbox" id="fixOn"><i></i></label>
         </div>
         <div class="set">
-          <div class="t"><b>用哪个模型</b><span>列表来自 Ollama 里已经装好的模型。小一点的模型更快，大一点的更准。</span></div>
+          <div class="t"><b>用哪个模型</b><span>MacBERT 最快、不占显卡（推荐）。其他的是 Ollama 里装好的大模型，会占用显卡，说完后打字可能变卡。</span></div>
           <select id="fixModel" style="width:200px"></select>
           <button class="icon" id="modelsRefresh" title="重新读取模型列表"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>
         </div>
@@ -763,12 +763,13 @@ async function loadModels() {
   const names = await api().models(), cur = S.cfg.model || '';
   const sel = $('fixModel');
   const all = names.includes(cur) || !cur ? names : [cur].concat(names);
-  sel.innerHTML = all.length ? all.map(n => '<option>' + esc(n) + '</option>').join('')
+  const label = n => n === 'macbert' ? 'MacBERT（快，推荐）' : n;
+  sel.innerHTML = all.length ? all.map(n => '<option value="' + esc(n) + '">' + esc(label(n)) + '</option>').join('')
     : '<option value="">没找到模型（Ollama 没开？）</option>';
   sel.value = cur;
 }
 $('fixOn').onchange = () => { setCfg({ correct: $('fixOn').checked }); drawLlm($('fixOn').checked ? '检查中…' : '已关闭'); };
-$('fixModel').onchange = () => { if ($('fixModel').value) { setCfg({ model: $('fixModel').value }, '已换成 ' + $('fixModel').value); drawLlm('检查中…'); } };
+$('fixModel').onchange = () => { if ($('fixModel').value) { setCfg({ model: $('fixModel').value }, '已换成 ' + $('fixModel').selectedOptions[0].textContent); drawLlm('检查中…'); } };
 $('modelsRefresh').onclick = () => loadModels().then(() => toast('已刷新'));
 $('testBtn').onclick = async () => {
   const text = $('testIn').value.trim();
@@ -1083,7 +1084,7 @@ function applyBoot(b) {
   $('autostart').checked = b.autostart; $('closeTray').checked = b.cfg.close_to_tray;
   $('overlay').checked = b.cfg.overlay; $('ovPos').value = b.cfg.overlay_pos || 'caret';
   $('ovStyle').value = b.cfg.overlay_style || 'compact'; $('onTop').checked = b.cfg.on_top;
-  $('fixModel').innerHTML = '<option>' + esc(b.cfg.model) + '</option>';
+  $('fixModel').innerHTML = '<option value="' + esc(b.cfg.model) + '">' + esc(b.cfg.model === 'macbert' ? 'MacBERT（快，推荐）' : b.cfg.model) + '</option>';
   drawHotkey(); drawWords(); drawReps(); drawCmds(); drawPhrases(); drawApps();
   if (!S.linked) go('conn');      // 手机还没连：先把二维码亮出来
 }
