@@ -1,4 +1,4 @@
-"""说话时的悬浮条：半透明毛玻璃背景。
+"""说话时的悬浮条：半透明毛玻璃背景（自己做的模糊，圆角平滑）。
 画法在 overlay_draw.py（Pillow 画成带透明度的图），这里负责窗口：贴图、位置、淡入淡出、拖动。
 不用网页了：WebView2 在这里做不出透明背景，pywebview 的透明模式还会抢焦点。"""
 import ctypes
@@ -7,7 +7,7 @@ import queue
 import threading
 import time
 
-from PIL import ImageChops, Image
+from PIL import ImageChops, Image, ImageEnhance, ImageFilter
 
 import overlay_draw
 from phone_bridge import GUITHREADINFO
@@ -26,11 +26,14 @@ gdi32.DeleteObject.argtypes = [W.HGDIOBJ]
 gdi32.DeleteDC.argtypes = [W.HDC]
 gdi32.CreateDIBSection.restype = W.HBITMAP
 gdi32.CreateDIBSection.argtypes = [W.HDC, ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p), W.HANDLE, W.DWORD]
-gdi32.CreateRoundRectRgn.restype = W.HRGN
-user32.SetWindowRgn.argtypes = [W.HWND, W.HRGN, W.BOOL]
+gdi32.CreateCompatibleBitmap.restype = W.HBITMAP
+gdi32.CreateCompatibleBitmap.argtypes = [W.HDC, ctypes.c_int, ctypes.c_int]
+gdi32.BitBlt.argtypes = [W.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, W.HDC, ctypes.c_int,
+                         ctypes.c_int, W.DWORD]
+gdi32.GetDIBits.argtypes = [W.HDC, W.HBITMAP, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p,
+                            ctypes.c_uint]
 user32.UpdateLayeredWindow.argtypes = [W.HWND, W.HDC, ctypes.c_void_p, ctypes.c_void_p, W.HDC, ctypes.c_void_p,
                                        W.DWORD, ctypes.c_void_p, W.DWORD]
-user32.SetWindowCompositionAttribute.argtypes = [W.HWND, ctypes.c_void_p]
 user32.CreateWindowExW.restype = W.HWND
 user32.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                                    ctypes.c_int, W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
@@ -56,16 +59,30 @@ class _BIH(ctypes.Structure):
                 ("yp", ctypes.c_long), ("cu", W.DWORD), ("ci", W.DWORD)]
 
 
-class _ACCENT(ctypes.Structure):
-    _fields_ = [("state", ctypes.c_int), ("flags", ctypes.c_int), ("color", ctypes.c_uint), ("anim", ctypes.c_int)]
-
-
-class _WCAD(ctypes.Structure):
-    _fields_ = [("attr", ctypes.c_int), ("data", ctypes.c_void_p), ("size", ctypes.c_size_t)]
+def grab_screen(x, y, w, h):
+    """截屏幕上一块（RGB）。悬浮条显示着时会把它自己也截进去，所以只在它出现之前截"""
+    sdc = user32.GetDC(None)
+    mdc = gdi32.CreateCompatibleDC(sdc)
+    bmp = gdi32.CreateCompatibleBitmap(sdc, w, h)
+    old = gdi32.SelectObject(mdc, bmp)
+    try:
+        gdi32.BitBlt(mdc, 0, 0, w, h, sdc, x, y, 0x00CC0020)          # SRCCOPY
+        bih = _BIH(ctypes.sizeof(_BIH), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        if not gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bih), 0):
+            return None
+        return Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
+    finally:
+        gdi32.SelectObject(mdc, old)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mdc)
+        user32.ReleaseDC(None, sdc)
 
 
 class GlassWindow:
-    """一个不抢焦点、总在最前、背景是系统毛玻璃的分层窗口。
+    """一个不抢焦点、总在最前、背景是毛玻璃的分层窗口。
+    毛玻璃是自己做的：出现前截下背后那一块屏幕，模糊后垫在图下面，再用平滑的圆角蒙版裁。
+    （系统的亚克力毛玻璃只能是方的或 8 像素硬边圆角，放大看有锯齿）
     自己开一个线程跑消息循环；别的线程调 show_image / move / set_alpha 都行"""
     CLASS = "v2tOverlayGlass"
 
@@ -76,7 +93,11 @@ class GlassWindow:
         self.pos = (0, 0)
         self.alpha = 0
         self._bits = None              # 当前这张图（预乘过透明度的 BGRA）
-        self.dwm_round = False         # 系统圆角可用（Win11）
+        self.content = None            # 画好的悬浮条（RGBA，没预乘）
+        self.radius = 0
+        self.backdrop = None           # 出现前截的背后屏幕 (图, 左上角 x, y)
+        self._blur = (None, None)      # (位置+大小, 模糊好的那一块)
+        self._ver = 0                  # 图或背后截图换了就 +1（决定要不要重新合成）
         self._ready = threading.Event()
         threading.Thread(target=self._loop, daemon=True).start()
         self._ready.wait(5)
@@ -88,31 +109,69 @@ class GlassWindow:
         # 分层 + 工具窗口（不进任务栏）+ 总在最前 + 不激活 + 鼠标点穿；WS_POPUP
         self.hwnd = user32.CreateWindowExW(0x80000 | 0x80 | 0x8 | 0x08000000 | 0x20, self.CLASS, "语音转文字 · 悬浮条",
                                            0x80000000, 0, 0, 1, 1, None, None, wc.inst, None)
-        self._glass()
+        self._no_round()
         self._ready.set()
         msg = W.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
-    def _glass(self):
-        """背后的东西磨砂模糊（系统的亚克力效果）。不支持就只是半透明"""
-        try:
-            a = _ACCENT(4, 0, 0x01000000, 0)            # ACCENT_ENABLE_ACRYLICBLURBEHIND，颜色由我们的图自己带
-            d = _WCAD(19, ctypes.cast(ctypes.pointer(a), ctypes.c_void_p), ctypes.sizeof(a))
-            user32.SetWindowCompositionAttribute(self.hwnd, ctypes.byref(d))
-        except Exception:
-            pass
-        # Win11：让系统把窗口（连同毛玻璃）裁成圆角，边缘是平滑的。
-        # 以前用 SetWindowRgn 裁：毛玻璃不认，四个角还露出方块，而且边缘有锯齿
+    def _no_round(self):
+        """别让 Win11 给窗口加系统圆角和描边：圆角我们自己画（更大、更平滑）"""
         try:
             dwm = ctypes.windll.dwmapi
-            v = ctypes.c_int(2)                                          # DWMWCP_ROUND（系统圆角，8 像素）
-            self.dwm_round = dwm.DwmSetWindowAttribute(W.HWND(self.hwnd), 33, ctypes.byref(v), 4) == 0
-            none = ctypes.c_uint(0xFFFFFFFE)                             # 不要系统描边，图里自己画了
+            v = ctypes.c_int(1)                                          # DWMWCP_DONOTROUND
+            dwm.DwmSetWindowAttribute(W.HWND(self.hwnd), 33, ctypes.byref(v), 4)
+            none = ctypes.c_uint(0xFFFFFFFE)                             # DWMWA_COLOR_NONE
             dwm.DwmSetWindowAttribute(W.HWND(self.hwnd), 34, ctypes.byref(none), 4)
         except Exception:
-            self.dwm_round = False
+            pass
+
+    def capture(self, rect):
+        """悬浮条出现前（还没显示）截下这一块屏幕，显示期间都拿它做毛玻璃底"""
+        L, T, R, B = (int(v) for v in rect)
+        try:
+            im = grab_screen(L, T, max(1, R - L), max(1, B - T))
+        except Exception:
+            im = None
+        with self.lock:
+            self.backdrop = (im, L, T) if im else None
+            self._blur = (None, None)
+            self._ver += 1
+
+    def _frosted(self, w, h):
+        """背后那一块：模糊 + 颜色稍微鲜一点（像系统的亚克力）"""
+        if not self.backdrop:
+            return None
+        key = (self.pos, w, h)
+        if self._blur[0] == key:
+            return self._blur[1]
+        im, bx, by = self.backdrop
+        x, y = self.pos[0] - bx, self.pos[1] - by
+        m = 48                                                           # 多截一圈，边上的模糊才自然
+        box = (max(0, x - m), max(0, y - m), min(im.width, x + w + m), min(im.height, y + h + m))
+        if box[2] - box[0] < 8 or box[3] - box[1] < 8 or box[0] > x or box[1] > y or box[2] < x + w or box[3] < y + h:
+            return None                                                  # 跑到截过的范围外面了
+        part = im.crop(box)
+        k = 4                                                            # 缩小了再模糊：快，也更柔
+        small = part.resize((max(1, part.width // k), max(1, part.height // k)), Image.BILINEAR)
+        small = small.filter(ImageFilter.GaussianBlur(6))
+        part = small.resize(part.size, Image.BILINEAR)
+        part = ImageEnhance.Color(part).enhance(1.35)
+        out = part.crop((x - box[0], y - box[1], x - box[0] + w, y - box[1] + h)).convert("RGBA")
+        self._blur = (key, out)
+        return out
+
+    def _compose(self):
+        """毛玻璃底 + 画好的图，四个角用平滑蒙版裁掉"""
+        im = self.content
+        w, h = im.size
+        base = self._frosted(w, h)
+        if base is None:
+            return im
+        base = base.copy()
+        base.putalpha(overlay_draw.round_mask(w, h, self.radius))
+        return Image.alpha_composite(base, im)
 
     @staticmethod
     def _premul(im):
@@ -122,8 +181,12 @@ class GlassWindow:
 
     def _update(self):
         """把当前的图按当前位置、透明度贴上去（调用方持锁）"""
-        if not self.hwnd or self._bits is None:
+        if not self.hwnd or self.content is None:
             return
+        key = (self.pos, self._ver)
+        if self._bits is None or self._bits[0] != key:
+            self._bits = (key, self._premul(self._compose()))
+        data = self._bits[1]
         w, h = self.size
         sdc = user32.GetDC(None)
         mdc = gdi32.CreateCompatibleDC(sdc)
@@ -131,7 +194,7 @@ class GlassWindow:
         bits = ctypes.c_void_p()
         bmp = gdi32.CreateDIBSection(mdc, ctypes.byref(bih), 0, ctypes.byref(bits), None, 0)
         if bmp and bits.value:
-            ctypes.memmove(bits, self._bits, len(self._bits))
+            ctypes.memmove(bits, data, len(data))
             old = gdi32.SelectObject(mdc, bmp)
             pt, sz, src = W.POINT(*self.pos), W.SIZE(w, h), W.POINT(0, 0)
             bl = _BLEND(0, 0, max(0, min(255, int(self.alpha))), 1)       # AC_SRC_ALPHA
@@ -144,15 +207,10 @@ class GlassWindow:
 
     def show_image(self, im, radius):
         with self.lock:
-            new_size = im.size
-            self._bits = self._premul(im)
-            changed = new_size != self.size
-            self.size = new_size
-            if changed and not self.dwm_round:
-                # 老系统（Win10）没有系统圆角：用窗口区域裁四个角
-                d = max(2, int(radius * 2))
-                rgn = gdi32.CreateRoundRectRgn(0, 0, new_size[0] + 1, new_size[1] + 1, d, d)
-                user32.SetWindowRgn(self.hwnd, rgn, True)
+            self.content = im
+            self._ver += 1
+            self.radius = radius
+            self.size = im.size
             self._update()
 
     def move(self, x, y):
@@ -181,7 +239,7 @@ class Overlay:
     关键：它绝不能抢键盘焦点，否则字会打进它自己。窗口带 WS_EX_NOACTIVATE，显示用 SW_SHOWNOACTIVATE。
     出现/消失用整个窗口的透明度做淡入淡出：图先画好再显示，不会先闪一个空方块。"""
     W, H = 320, 64            # 还没画过时估的大小（逻辑像素）
-    RADIUS = 8              # 和系统圆角一样
+    RADIUS = overlay_draw.RADIUS
     LINGER = 1.2              # 说完后再停留几秒
     FIX_LINGER = 2.6          # "纠错改了什么"停留几秒
     ALPHA = 255               # 整体不透明度；背景的半透明已经画在图里了
@@ -430,12 +488,21 @@ class Overlay:
         if not self._render(mode, text, anchor=not showing):
             return
         if not showing:
+            self._capture()
             self.win.set_alpha(0)
             self.win.show()                     # SW_SHOWNOACTIVATE：显示但不激活
             self._enter()
         else:
             self.win.move(*self.win.pos)
         self.visible = True
+
+    def _capture(self):
+        """出现之前截下背后：这一屏左右全宽，上下多截一些（光标换行时悬浮条会跟着上下挪）"""
+        L, T, R, B = self.anchor["work"]
+        x, y = self.win.pos
+        h = self.win.size[1]
+        extra = int(260 * self._scale())
+        self.win.capture((L, max(T, y - extra), R, min(B, y + h + extra)))
 
     def hide(self):
         if self.dragging:
@@ -460,6 +527,8 @@ class Overlay:
             return False
         self.dragging = False
         self._render("drag", "说话时悬浮条就出现在这里", anchor=True)
+        if not self.win.visible():
+            self.win.capture(self.anchor["work"])      # 拖动时会到处挪：整块屏幕都截下来
         self.dragging = True
         self._style(click_through=False)
         self.win.move(*self.win.pos)

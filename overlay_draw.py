@@ -2,12 +2,13 @@
 以前是网页（overlay.html），但网页做不了透明 / 毛玻璃背景（WebView2 在这里透不出去），所以改成自己画。
 
 尺寸都按"逻辑像素"写，画的时候乘屏幕缩放比例 s。"""
+import functools
 import math
 import os
 import time
 import winreg
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 FONT_DIR = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
 
@@ -219,10 +220,9 @@ def draw(st, s):
         h = max(h, pad[0] + 22 + pad[2])
 
     W, H = max(1, round(w * s)), max(1, round(h * s))
-    im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    r = RADIUS * s
+    im = _frame(W, H, r, max(1, round(s)), P["bg"], P["edge"])
     d = ImageDraw.Draw(im)
-    r = 8 * s   # 和 Win11 系统圆角一样大（8 像素），毛玻璃和画的框才贴得严
-    d.rounded_rectangle((0, 0, W - 1, H - 1), radius=r, fill=P["bg"], outline=P["edge"], width=max(1, round(s)))
     if mode == "drag":
         _dashed_round(d, W, H, r, P["blue"], s)
 
@@ -293,6 +293,30 @@ def draw(st, s):
         d.text((bx + (bw - tw) / 2, by + (bh - (a + b)) / 2), "完成", font=fb, fill=(255, 255, 255))
         btn = (int(bx), int(by), int(bx + bw), int(by + bh))
     return im, btn
+
+
+RADIUS = 14   # 圆角（逻辑像素）。overlay.py 用同一个蒙版裁毛玻璃，两边贴得严
+
+
+@functools.lru_cache(maxsize=16)
+def round_mask(W, H, r, inset=0):
+    """平滑的圆角蒙版：先画 4 倍大再缩小，边缘有过渡、放大看也没有锯齿"""
+    k = 4
+    m = Image.new("L", (W * k, H * k), 0)
+    ImageDraw.Draw(m).rounded_rectangle((inset * k, inset * k, (W - inset) * k - 1, (H - inset) * k - 1),
+                                        radius=max(0.0, r - inset) * k, fill=255)
+    return m.resize((W, H), Image.LANCZOS)
+
+
+def _frame(W, H, r, lw, bg, edge):
+    """底色 + 一圈细描边，都是平滑边"""
+    outer = round_mask(W, H, r)
+    inner = round_mask(W, H, r, lw)
+    fill = Image.new("RGBA", (W, H), bg[:3] + (0,))
+    fill.putalpha(outer.point(lambda v: v * bg[3] // 255))
+    ring = Image.new("RGBA", (W, H), edge[:3] + (0,))
+    ring.putalpha(ImageChops.subtract(outer, inner).point(lambda v: v * edge[3] // 255))
+    return Image.alpha_composite(fill, ring)
 
 
 def _dashed_round(d, W, H, r, c, s):
