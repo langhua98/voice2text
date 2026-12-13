@@ -235,6 +235,17 @@ class Typer:
             elif name in COMBO:
                 send_inputs(_combo_press(COMBO[name]))
 
+    def alt_tab(self, n):
+        """按住 Alt，按 n 下 Tab，再松开 Alt：切到任务栏上往后第 n 个窗口"""
+        with self.lock:
+            self.typed = ""
+            send_inputs([_key(vk=0x12)])
+            for _ in range(n):
+                time.sleep(0.03)
+                send_inputs(_vk_press(VK["tab"]))
+            time.sleep(0.05)
+            send_inputs([_key(vk=0x12, flags=KEYEVENTF_KEYUP)])
+
     def backspace(self, n):
         with self.lock:
             self.typed = ""
@@ -404,6 +415,7 @@ class PhoneBridge:
         self.text_skip = False                 # 手机识别模式：这句被你打断了，剩下的不打
         self.cmd_hold = False                  # 手机识别模式：这句像命令，先没打出来
         self.fg = smart.foreground()           # 前台窗口（字会打到哪儿）
+        self.sw_at, self.sw_fg, self.sw_n = 0.0, None, 0   # 「切换窗口」连着说：往后切第几个
         self.last_text = None                  # 最后打上去的一句（语音改字用）
         self.last_epoch = -1
         self.last_focus = None
@@ -603,12 +615,35 @@ class PhoneBridge:
         if kind == "key":
             self.region.reset()
             self.typer.key(name)
+        if kind == "switch":
+            self.region.reset()
+            self._switch_window()
+            name = "switch"
         self._forget_last()
         label = "newline" if cmd[0] == "newline" else name
-        self._send(conn, "S X %s\t%s" % (label, _escape(spoken)))
+        # 手机认不得的命令名会原样显示，所以新命令直接发中文名（不用等手机更新）
+        shown = smart.LABELS[label] if label == "switch" else label
+        self._send(conn, "S X %s\t%s" % (shown, _escape(spoken)))
         if name == "screenshot":
             self._watch_snip(conn)
         self.on_event("command", smart.LABELS.get(label, label))
+
+    def _switch_window(self):
+        """说「切换窗口」：切到上一个用过的窗口。8 秒内接着说、中间没自己点别的窗口，
+        就再往后切一个（Alt 按住多按几下 Tab），这样能一个个轮过去，不会只在两个窗口之间来回"""
+        now = time.time()
+        fg = user32.GetForegroundWindow()
+        if now - self.sw_at < 8 and fg and fg == self.sw_fg:
+            self.sw_n += 1
+        else:
+            self.sw_n = 1
+        self.typer.alt_tab(self.sw_n)
+        self.sw_at = now
+
+        def note():
+            time.sleep(0.4)
+            self.sw_fg = user32.GetForegroundWindow()
+        threading.Thread(target=note, daemon=True).start()
 
     def _watch_snip(self, conn):
         """按了截屏：等框选截图的遮罩出来，再等它消失（截完、按了 Esc、点了别处），
