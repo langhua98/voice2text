@@ -150,20 +150,16 @@ extension ContentView {
                     .foregroundStyle(Palette.blue)
                     .frame(width: 28, height: 28)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Palette.blue.opacity(0.14)))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("电脑上复制的 · 点一下复制到手机")
-                        .font(.system(size: S(10), weight: .semibold))
-                        .foregroundStyle(Palette.sec)
-                    Text(pcClip)
-                        .font(.system(size: S(14), weight: .medium))
-                        .foregroundStyle(Palette.fg)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                }
+                Text(pcClip)                                  // 只显示内容：电脑图标已经说明是电脑上复制的
+                    .font(.system(size: S(15), weight: .medium))
+                    .foregroundStyle(Palette.fg)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
             .onTapGesture { takePcClip() }
+            .accessibilityLabel("电脑上复制的：\(pcClip)，点一下复制到手机")
 
             Button { withAnimation { pcClip = "" } } label: {
                 Image(systemName: "xmark")

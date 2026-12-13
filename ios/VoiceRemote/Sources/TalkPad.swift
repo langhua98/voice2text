@@ -64,20 +64,16 @@ extension ContentView {
                     .foregroundStyle(Palette.fg)
                     .frame(width: 28, height: 28)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Palette.fg.opacity(0.1)))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("剪贴板 · 点一下打到电脑上")
-                        .font(.system(size: S(10), weight: .semibold))
-                        .foregroundStyle(Palette.sec)
-                    Text(clipText)
-                        .font(.system(size: S(14), weight: .medium))
-                        .foregroundStyle(Palette.fg)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                }
+                Text(clipText)                                // 只显示内容：剪贴板图标已经说明了
+                    .font(.system(size: S(15), weight: .medium))
+                    .foregroundStyle(Palette.fg)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
                 Spacer(minLength: 0)
             }
             .contentShape(Rectangle())
             .onTapGesture { pasteClipboard() }
+            .accessibilityLabel("手机剪贴板：\(clipText)，点一下打到电脑上")
 
             Button { dismissClip() } label: {
                 Image(systemName: "xmark")
