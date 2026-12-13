@@ -71,6 +71,8 @@ jobs:
           shot 06-pcclip        -demo -appearance dark -shot pcclip
           shot 07-bigpad        -demo -appearance dark -bigPad YES
           shot 08-phrases       -demo -appearance dark -shot phrases
+          shot 09-empty         -demo -appearance dark -shot empty
+          shot 10-connect-light -appearance light
           ls -la shots
 
       - name: 传到 Release ui-shots

@@ -7,13 +7,42 @@ extension ContentView {
     var connectView: some View {
         VStack(spacing: 20) {
             Spacer()
-            ScanIllustration()
-                .padding(.bottom, 6)
-            Text("在电脑的「语音转文字」窗口点右上角手机图标，会显示一个二维码")
-                .font(.callout)
-                .foregroundStyle(Palette.sec)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
+            // App 名字和一句话介绍：第一眼知道这是干什么的
+            VStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(red: 0.18, green: 0.55, blue: 1), Color(red: 0.29, green: 0.29, blue: 1)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .shadow(color: Palette.blue.opacity(0.45), radius: 18, y: 8)
+                    Image(systemName: "waveform")
+                        .font(.system(size: 38, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 84, height: 84)
+                Text("语音输入")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(Palette.fg)
+                Text("在手机上说话，字直接打到电脑上")
+                    .font(.body)
+                    .foregroundStyle(Palette.sec)
+            }
+            .accessibilityElement(children: .combine)
+            .padding(.bottom, 18)
+
+            VStack(spacing: 16) {
+                ScanIllustration()
+                Text("在电脑的「语音转文字」窗口点右上角手机图标，会显示一个二维码")
+                    .font(.callout)
+                    .foregroundStyle(Palette.sec)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 22)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Palette.fg.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Palette.fg.opacity(0.08)))
+            .padding(.horizontal, 32)
 
             Button { showScanner = true } label: {
                 Label("扫码连接", systemImage: "qrcode.viewfinder")

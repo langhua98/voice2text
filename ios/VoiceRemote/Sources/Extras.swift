@@ -152,18 +152,40 @@ struct PhrasesSheet: View {
         NavigationStack {
             List {
                 Section {
-                    HStack {
-                        TextField("加一句常用的话（地址、邮箱、常用回复…）", text: $newText, axis: .vertical)
+                    HStack(spacing: 10) {
+                        TextField("加一句常用的话", text: $newText, axis: .vertical)
                             .lineLimit(1...4)
-                        Button("添加") { add() }
-                            .disabled(newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        let empty = newText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        Button { add() } label: {
+                            Image(systemName: "plus.circle.fill")
+                                .font(.system(size: 26))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, empty ? Color.gray.opacity(0.4) : Palette.blue)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(empty)
+                        .accessibilityLabel("添加")
                     }
                 } footer: {
-                    Text("点一下就打到电脑上。记录里长按一句话也能加进来。")
+                    Text("比如地址、邮箱、常用回复。点一下就打到电脑上；记录里长按一句话也能加进来。")
                 }
                 Section {
                     if phrases.isEmpty {
-                        Text("还没有常用短语").foregroundStyle(.secondary)
+                        VStack(spacing: 8) {
+                            Image(systemName: "text.bubble")
+                                .font(.system(size: 30, weight: .regular))
+                                .foregroundStyle(.secondary)
+                            Text("还没有常用短语")
+                                .font(.headline)
+                            Text("加进来的话，以后点一下就能打到电脑上")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 22)
+                        .listRowBackground(Color.clear)
+                        .accessibilityElement(children: .combine)
                     }
                     ForEach(Array(phrases.enumerated()), id: \.offset) { i, p in
                         Button {

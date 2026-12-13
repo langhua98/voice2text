@@ -113,7 +113,12 @@ extension ContentView {
                               onEnd: { finishTyping() })
                         .frame(height: 24)
                 } else if st == .ready {
-                    Color.clear.frame(height: 1)   // 平时空着，点一下打字
+                    // 平时：淡淡一行提示，点一下打字
+                    Text("点这里打字")
+                        .font(.system(size: S(15)))
+                        .foregroundStyle(Palette.sec.opacity(0.75))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityHidden(true)
                 } else {
                     FadeText(text: boxText, color: Palette.fg)
                         .font(.system(size: S(17), weight: .semibold))

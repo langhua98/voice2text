@@ -34,11 +34,24 @@ extension ContentView {
                 ScrollView(showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 4) {
                         if history.isEmpty {
-                            Text("按住下面的蓝色板说话")
-                                .font(.system(size: S(15)))
-                                .foregroundStyle(Palette.sec.opacity(0.7))
-                                .frame(maxWidth: .infinity)
-                                .padding(.bottom, 40)
+                            // 还没说过话：一个小图标 + 怎么用，比一行灰字好认
+                            VStack(spacing: 10) {
+                                Image(systemName: "waveform")
+                                    .font(.system(size: S(26), weight: .semibold))
+                                    .foregroundStyle(Palette.blue)
+                                    .frame(width: 58, height: 58)
+                                    .background(Circle().fill(Palette.blue.opacity(0.12)))
+                                Text("说句话试试")
+                                    .font(.system(size: S(17), weight: .semibold))
+                                    .foregroundStyle(Palette.fg)
+                                Text("按住下面的蓝色板说话，松开就打到电脑上")
+                                    .font(.system(size: S(13.5)))
+                                    .foregroundStyle(Palette.sec)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.bottom, 36)
+                            .accessibilityElement(children: .combine)
                         }
                         ForEach(Array(history.enumerated()), id: \.element.id) { i, line in
                             if let d = divider(at: i) { timeDivider(d) }
@@ -105,13 +118,13 @@ extension ContentView {
         .accessibilityLabel(word)
     }
 
-    /// age：倒数第几句（0 = 最新）。最新一句亮白，越旧越淡，最淡到一半
+    /// age：倒数第几句（0 = 最新）。最新一句亮白，越旧越淡，但再旧也看得清
     func historyRow(_ line: Line, age: Int) -> some View {
         let sel = selectedID == line.id
         let flashing = flashIDs.contains(line.id)
         let isLast = age == 0
         let open = openFixIDs.contains(line.id)
-        let fade = max(0.5, 1.0 - Double(age) * 0.1)
+        let fade = max(0.68, 1.0 - Double(age) * 0.07)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 if line.kind == "photo", let im = ContentView.thumb(line.img) {
@@ -128,7 +141,7 @@ extension ContentView {
                     if let k = line.kind { kindTag(k) }
                     Text(line.text)
                         .font(.system(size: S(isLast ? 16 : 15), weight: isLast ? .medium : .regular))
-                        .foregroundStyle(Palette.fg.opacity(sel ? 1 : fade * (isLast ? 1 : 0.82)))
+                        .foregroundStyle(Palette.fg.opacity(sel ? 1 : fade * (isLast ? 1 : 0.88)))
                         .lineSpacing(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
