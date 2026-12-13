@@ -7,8 +7,9 @@ name: iOS 编译
 on:
   push:
     branches: [main]   # 只有 main 出 Release，别的分支不重复编译
-    # 每次提交都编译：手机 App 的版本号 = 代码提交次数，要和电脑端对得上（大字说话是另一个 App，不算）
-    paths-ignore: ["ios/BigTalk/**", ".github/workflows/bigtalk.yml"]
+    # 只有手机代码改了才编译出新安装包；电脑端的改动不用手机重装（两边版本号不一样照样能用）
+    # 版本号仍是代码提交次数（大字说话是另一个 App，不算）。这里的路径要和 version.py 的 PHONE_PATHS 一致
+    paths: ["ios/VoiceRemote/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 permissions:

@@ -25,7 +25,7 @@
     S T <说明>                       给手机弹一个提示（不是出错）
     S H ip,ip,...                    电脑所有地址（局域网 + Tailscale），手机记下来，在外面也能连
     S I <base64 JPEG>                整个屏幕的截图（手机发 SHOT 要的）
-    S V <版本号>                     电脑端版本（代码提交次数），连上就发；手机比一比谁旧
+    S V <版本号>                     电脑端版本（代码提交次数），连上就发；只用来显示，不一样也能用
     S X snipdone\t                   框选截图结束了（截完 / Esc / 点了别处），手机的"退出截屏"变回"截屏"
     S R <原句>\t<新句>\t<说的话>      语音改字："把 A 改成 B" 改好了
     S L <词>                          从你的改动里记住了这个词
@@ -50,9 +50,10 @@ import urllib.parse
 import input_watch
 import smart
 from phone_asr import AudioSession, Corrector, Region
-from version import get as _get_version
+from version import get as _get_version, phone_latest as _phone_latest
 
-VERSION = _get_version()   # 版本号 = 代码提交次数；手机 App 用同一个数
+VERSION = _get_version()          # 电脑端版本号 = 代码提交次数
+PHONE_LATEST = _phone_latest()    # 最新手机安装包的版本号（两边各管各的，不一样也能用）
 
 PORT = 47890
 
@@ -733,12 +734,11 @@ class PhoneBridge:
         self.on_event("version", self.version_info())
 
     def version_info(self):
-        """{"pc": 电脑版本, "phone": 手机版本或 None（没连）, "old": "pc" / "phone" / ""（谁旧了）}"""
+        """{"pc": 电脑版本, "phone": 手机版本或 None（没连）, "latest": 最新手机安装包版本,
+            "old": "phone"（有更新的手机安装包，装不装随你）/ ""}"""
         ph = self.phone_ver if self.client else None
-        old = ""
-        if ph is not None and ph != VERSION:
-            old = "phone" if ph < VERSION else "pc"
-        return {"pc": VERSION, "phone": ph, "old": old}
+        old = "phone" if ph is not None and ph < PHONE_LATEST else ""
+        return {"pc": VERSION, "phone": ph, "latest": PHONE_LATEST, "old": old}
 
     def _send_where(self, conn):
         fg = self.fg

@@ -83,7 +83,7 @@ extension ContentView {
                 }
                 if link.isConnected && targetAdmin { adminChip }
                 if link.isConnected && snipping { snipChip }
-                if link.isConnected, let v = pcVersion, v != Link.appVersion { versionChip(v) } else if !link.isConnected, let why = offlineReason {
+                if !link.isConnected, let why = offlineReason {   // 版本不一样不提示：两边各管各的，照样能用
                     Text(why)
                         .font(.system(size: S(11.5), weight: .medium))
                         .foregroundStyle(Color.orange.opacity(0.95))
@@ -257,24 +257,6 @@ extension ContentView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
             if shotLoading { shotLoading = false; showToast("电脑没发截图过来") }
         }
-    }
-
-    /// 手机和电脑版本对不上：告诉你哪边旧了
-    func versionChip(_ pc: Int) -> some View {
-        let phoneOld = Link.appVersion < pc
-        return Button { showSettings = true } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.triangle.2.circlepath")
-                Text(phoneOld ? "手机 App 旧了，要更新" : "电脑端旧了，要更新")
-            }
-            .font(.system(size: S(11.5), weight: .semibold))
-            .foregroundStyle(Palette.yellow)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(Palette.yellow.opacity(0.15)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(phoneOld ? "手机 App 版本旧了，要更新" : "电脑端版本旧了，要更新")
     }
 
     func switchAdmin(_ on: Bool) {

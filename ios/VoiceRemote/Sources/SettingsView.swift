@@ -159,12 +159,6 @@ extension ContentView {
                                sub: adminSwitching ? "电脑正在切换，几秒后自动连回来" : "管理员窗口里也能打字、粘贴、截屏")
                     }
                     .disabled(!link.isConnected || pcAdmin.isEmpty || adminSwitching)
-                    if let v = pcVersion, Link.appVersion < v {
-                        SwiftUI.Link(destination: URL(string: "https://github.com/langhua98/voice2text/releases/latest")!) {
-                            setRow("下载最新手机安装包", "arrow.down.circle.fill", .green, sub: "手机 App 比电脑端旧，在电脑上签名安装")
-                        }
-                        .foregroundStyle(Palette.fg)
-                    }
                 } header: {
                     Text("电脑")
                 } footer: {
@@ -213,10 +207,8 @@ extension ContentView {
         .presentationDetents([.medium, .large])
     }
 
-    /// 两边版本对得上吗
+    /// 电脑权限那组下面的说明（版本号不一样不提示：两边各管各的，照样能用）
     var versionNote: String {
-        guard let v = pcVersion else { return "管理员窗口（比如「管理员: PowerShell」）里要打字，电脑得用管理员身份。连上电脑后会比一比两边的版本。" }
-        if v == Link.appVersion { return "切换管理员时电脑端会重开，几秒后自动连回来。两边版本一样（\(v)）。" }
-        return Link.appVersion < v ? "手机 App 比电脑端旧，新功能可能用不了。" : "电脑端比手机 App 旧，新功能可能用不了，在电脑上重新打包。"
+        "切换时电脑端会重开，几秒后自动连回来。手机和电脑版本号不一样也能用；手机有新安装包时，电脑「通用」页会提一句。"
     }
 }
