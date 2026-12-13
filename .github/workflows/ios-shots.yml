@@ -84,6 +84,8 @@ jobs:
           # 所有可换的按键都摆出来看图标
           shot 17-keys-a -demo -appearance dark -keysTop "newline,space,tab,escape" -keysSide "cut,selectall"
           shot 18-keys-b -demo -appearance dark -keysTop "save,pcundo,redo,delete" -keysSide "home,end"
+          shot 20-icons -demo -appearance dark -shot icons
+          shot 21-icons-light -demo -appearance light -shot icons
           shot 19-keys-c -demo -appearance light -keysTop "screen,undo,snip,enter" -keysSide "copy,paste"
           ls -la shots
 

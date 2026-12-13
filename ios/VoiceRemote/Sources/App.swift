@@ -145,6 +145,7 @@ struct ContentView: View {
         ZStack {
             Palette.bg.ignoresSafeArea()
             if showTalk { talkView } else { connectView }
+            if Demo.on && Demo.shot == "icons" { IconGallery() }   // 截图用：候选图标对比
         }
         .overlay(alignment: .top) {
             if let toast {

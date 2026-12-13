@@ -52,3 +52,41 @@ extension ContentView {
         }
     }
 }
+
+/// 截图用：把候选图标做成真实键帽摆出来，方便挑（-shot icons）
+struct IconGallery: View {
+    private let rows: [(String, [String])] = [
+        ("复制", ["doc.on.doc", "doc.on.doc.fill", "square.on.square", "plus.square.on.square", "rectangle.on.rectangle"]),
+        ("粘贴", ["doc.on.clipboard", "doc.on.clipboard.fill", "clipboard", "list.clipboard", "arrow.down.doc"]),
+        ("全选", ["selection.pin.in.out", "square.dashed.inset.filled", "character.textbox", "checkmark.rectangle", "text.badge.checkmark"]),
+    ]
+
+    var body: some View {
+        ZStack {
+            Palette.bg.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 26) {
+                ForEach(rows, id: \.0) { title, icons in
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(title).font(.system(size: 17, weight: .bold)).foregroundStyle(Palette.fg)
+                        HStack(spacing: 10) {
+                            ForEach(Array(icons.enumerated()), id: \.offset) { i, name in
+                                Button {} label: {
+                                    VStack(spacing: 4) {
+                                        Image(systemName: name).font(.system(size: 25, weight: .medium))
+                                        Text("\(i + 1)").font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(Palette.fg.opacity(0.7))
+                                    }
+                                    .foregroundStyle(Palette.fg)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 86)
+                                }
+                                .buttonStyle(KeyCap(radius: 20))
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+}
