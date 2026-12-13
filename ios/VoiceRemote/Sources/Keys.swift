@@ -27,18 +27,29 @@ extension ContentView {
         }
     }
 
-    /// 长按任何一个键：换成别的
-    func keyMenu(slot: Int, side: Bool) -> some View {
-        ForEach(KeyAction.allCases, id: \.self) { a in
-            Button { setSlot(a, slot, side: side) } label: { Label(a.title, systemImage: a.icon) }
-        }
+    /// 按住一个键 10 秒才能换成别的键（以前半秒就弹菜单，连点退格时容易误触）
+    func remappable<V: View>(_ v: V, slot: Int, side: Bool) -> some View {
+        let key = (side ? "side" : "top") + "\(slot)"
+        return v
+            .simultaneousGesture(LongPressGesture(minimumDuration: 10).onEnded { _ in
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                remapKey = key
+            })
+            .confirmationDialog("把这个键换成…", isPresented: Binding(
+                get: { remapKey == key }, set: { if !$0 { remapKey = nil } }), titleVisibility: .visible) {
+                ForEach(KeyAction.allCases, id: \.self) { a in
+                    Button(a.title) { setSlot(a, slot, side: side) }
+                }
+                Button("不换了", role: .cancel) {}
+            }
+            .accessibilityAction(named: "换成别的键") { remapKey = key }   // 读屏时不用按 10 秒
     }
 
     /// 上面一排：石墨色实体键帽，图标铺满
     func keyButton(_ a: KeyAction, slot: Int, side: Bool) -> some View {
         let active = a == .snip && snipping
         let title = active ? "退出截屏" : a.title
-        return Button { run(a) } label: {
+        return remappable(Button { if remapKey == nil { run(a) } } label: {
             VStack(spacing: 4) {
                 Image(systemName: active ? "xmark" : a.icon).font(.system(size: S(24), weight: .semibold))
                 Text(title)
@@ -52,18 +63,13 @@ extension ContentView {
             .frame(maxWidth: .infinity)
             .frame(height: 68)
         }
-        .buttonStyle(KeyCap(radius: 20))
-        .contextMenu {
-            Text("把这个键换成…")
-            keyMenu(slot: slot, side: side)
-        }
+        .buttonStyle(KeyCap(radius: 20)), slot: slot, side: side)
         .accessibilityLabel(title)
-        .accessibilityHint("长按可以换成别的键")
     }
 
     /// 说话板左边两个大键
     func sideButton(_ a: KeyAction, slot: Int) -> some View {
-        Button { run(a) } label: {
+        remappable(Button { if remapKey == nil { run(a) } } label: {
             VStack(spacing: 4) {
                 Image(systemName: a.icon).font(.system(size: S(27), weight: .semibold))
                     .padding(.bottom, 1)
@@ -77,12 +83,7 @@ extension ContentView {
             .foregroundStyle(Palette.fg)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .buttonStyle(KeyCap(radius: 24))
-        .contextMenu {
-            Text("把这个键换成…")
-            keyMenu(slot: slot, side: true)
-        }
+        .buttonStyle(KeyCap(radius: 24)), slot: slot, side: true)
         .accessibilityLabel(a.title)
-        .accessibilityHint("长按可以换成别的键")
     }
 }

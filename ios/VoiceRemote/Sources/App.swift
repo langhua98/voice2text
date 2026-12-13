@@ -126,6 +126,7 @@ struct ContentView: View {
     // 手机剪贴板有新内容
     @State var clipAvailable = false
     @State var clipText = ""                    // 剪贴板里的字（预览用）
+    @State var remapKey: String? = nil          // 按住某个键 10 秒：要换成别的键的是哪个（"top0"、"side1"）
     @State var clipReadCount = -1               // 这次的剪贴板已经读过了，别反复读（每读一次 iOS 可能问一次）
     @AppStorage("clipPreview") var clipPreview = true
     @State var phoneLatest: Int?                // 最新手机安装包的版本号（电脑告诉的）
