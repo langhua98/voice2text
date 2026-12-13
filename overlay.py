@@ -240,8 +240,8 @@ class Overlay:
     出现/消失用整个窗口的透明度做淡入淡出：图先画好再显示，不会先闪一个空方块。"""
     W, H = 320, 64            # 还没画过时估的大小（逻辑像素）
     RADIUS = overlay_draw.RADIUS
-    LINGER = 1.2              # 说完后再停留几秒
-    FIX_LINGER = 2.6          # "纠错改了什么"停留几秒
+    LINGER = 0.6              # 说完后再停留几秒（以前 1.2 秒，说完了条还挂着，显得拖）
+    FIX_LINGER = 1.2          # "纠错改了什么"停留几秒（纠错现在十几毫秒就回来，不用等那么久）
     ALPHA = 255               # 整体不透明度；背景的半透明已经画在图里了
     EX_BASE = 0x80 | 0x08000000 | 0x8 | 0x80000   # 工具窗口 + 不激活 + 总在最前 + 分层（能调透明度）
     EX_CLICK_THROUGH = 0x20   # 鼠标点穿
@@ -637,7 +637,7 @@ class Overlay:
                     hide_at = None
                     self._show("live", text)
                 elif self.visible and not recording and self.mode == "live":
-                    hide_at = time.time() + 0.6     # 字幕清空了；正在显示的句子、命令不受影响
+                    hide_at = time.time() + 0.3     # 字幕清空了（按了停止等）；正在显示的句子、命令不受影响
             elif kind in ("final", "command"):
                 self._show("final" if kind == "final" else "cmd",
                            text if kind == "final" else "语音命令：" + text)
