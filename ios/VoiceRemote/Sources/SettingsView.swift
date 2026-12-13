@@ -172,7 +172,7 @@ extension ContentView {
                 Section {
                     Button {
                         showSettings = false   // 关掉设置页才看得到「已复制」提示
-                        copy(history.map(\.text).joined(separator: "\n"), "已复制全部记录")
+                        copy(history.map(\.text).joined(separator: "\n"), "已复制全部记录", preview: false)
                     } label: { setRow("复制全部记录", "doc.on.doc", .blue) }
                     .foregroundStyle(Palette.fg)
                     .disabled(history.isEmpty)

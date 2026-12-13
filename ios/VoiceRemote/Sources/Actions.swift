@@ -164,10 +164,22 @@ extension ContentView {
         tailIntact = false   // 电脑上光标后面多了别的，不能再退格替换上一句
     }
 
-    func copy(_ text: String, _ msg: String) {
+    /// preview：复制完在剪贴板那一栏显示出来（点一下打到电脑上）；复制全部记录这种长的不显示
+    func copy(_ text: String, _ msg: String, preview: Bool = true) {
         UIPasteboard.general.string = text
-        clipSeen = UIPasteboard.general.changeCount   // 自己复制的不用提示
-        clipAvailable = false
+        let n = UIPasteboard.general.changeCount
+        clipReadCount = n                             // 内容就是 text，不用再去读（不会弹「允许粘贴」）
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if preview && clipPreview && !t.isEmpty {
+            clipText = t
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                pcClip = ""                               // 手机上刚复制的更新，电脑那一栏让位
+                clipAvailable = link.isConnected
+            }
+        } else {
+            clipSeen = n
+            clipAvailable = false
+        }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         showToast(msg)
     }
