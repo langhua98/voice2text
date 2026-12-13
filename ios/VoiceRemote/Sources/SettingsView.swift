@@ -77,7 +77,7 @@ extension ContentView {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("回车 · 发送 · 换行 · 空格 · 退格")
                             Text("删掉上一句 · 撤销")
-                            Text("全选 · 复制 · 粘贴 · 剪切 · 保存一下")
+                            Text("全选（全部选中）· 复制 · 粘贴 · 剪切 · 保存一下")
                             Text("截屏 · 退出截图")
                             Text("把「明天」改成「后天」：改上一句")
                             Text("说话板：左划撤销，右划换行，上划发送；两根手指上下左右划移动光标")
