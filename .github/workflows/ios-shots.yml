@@ -48,8 +48,9 @@ jobs:
         run: |
           APP=$(find $RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'VoiceRemote.app' | head -1)
           test -n "$APP"
+          to() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # 给一步加时限：模拟器偶尔卡住
           xcrun simctl boot $UDID
-          xcrun simctl bootstatus $UDID -b
+          to 300 xcrun simctl bootstatus $UDID -b
           xcrun simctl status_bar $UDID override --time "9:41" --batteryState charged --batteryLevel 100 \
             --wifiBars 3 --cellularBars 4 --dataNetwork wifi
           xcrun simctl install $UDID "$APP"
@@ -58,10 +59,10 @@ jobs:
           COMMON="-AppleLanguages (zh-Hans) -AppleLocale zh_CN"
           shot() {   # 文件名 启动参数...
             local name=$1; shift
-            xcrun simctl terminate $UDID $BID 2>/dev/null || true
-            xcrun simctl launch $UDID $BID $COMMON "$@"
+            to 30 xcrun simctl terminate $UDID $BID 2>/dev/null || true
+            to 60 xcrun simctl launch $UDID $BID $COMMON "$@" || { echo "launch $name 卡住"; return 0; }
             sleep 6
-            xcrun simctl io $UDID screenshot "shots/$name.png"
+            to 30 xcrun simctl io $UDID screenshot "shots/$name.png" || echo "截图 $name 失败"
           }
           shot 01-connect
           shot 02-talk-dark     -demo -appearance dark
