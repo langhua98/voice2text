@@ -74,6 +74,8 @@ jobs:
           shot 08-phrases       -demo -appearance dark -shot phrases
           shot 09-empty         -demo -appearance dark -shot empty
           shot 10-connect-light -appearance light
+          shot 11-listen        -demo -appearance dark -shot listen
+          shot 12-listen-light  -demo -appearance light -shot listen
           ls -la shots
 
       - name: 传到 Release ui-shots

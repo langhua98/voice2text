@@ -5,7 +5,7 @@ import SwiftUI
 enum Demo {
     static let args = ProcessInfo.processInfo.arguments
     static var on: Bool { args.contains("-demo") }
-    /// -shot 后面那个词：talk（默认）/ settings / pcclip / clip / phrases / empty
+    /// -shot 后面那个词：talk（默认）/ settings / pcclip / clip / phrases / empty / listen
     static var shot: String {
         if let i = args.firstIndex(of: "-shot"), i + 1 < args.count { return args[i + 1] }
         return "talk"
@@ -39,6 +39,12 @@ extension ContentView {
         case "pcclip": pcClip = "https://github.com/langhua98/voice2text"
         case "clip": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { clipText = "地址：纽约第五大道 350 号"; clipAvailable = true }
         case "empty": history = []
+        case "listen":   // 一直在听：说话板变红，输入框里是说到一半的字
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                recorder.running = true
+                recorder.meter.level = 0.55
+                pcCurrent = "下周三下午我们再碰一下"
+            }
         default: break
         }
     }

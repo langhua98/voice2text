@@ -257,10 +257,14 @@ extension ContentView {
         .accessibilityAction(named: "发送（回车）") { pressKey("enter") }
     }
 
+    /// 说话板中间的话筒：放在一圈半透明的白色圆里，一看就是"按这里"
     func badge(_ icon: String) -> some View {
         Image(systemName: icon)
-            .font(.system(size: S(34), weight: .semibold))
+            .font(.system(size: S(28), weight: .semibold))
             .frame(width: 62, height: 62)
+            .background(Circle().fill(Color.white.opacity(0.2)))
+            .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.12), radius: 6, y: 3)
     }
 
     func padDown() {

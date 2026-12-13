@@ -193,7 +193,25 @@ extension ContentView {
                     }
                     .disabled(!link.isConnected && !link.reconnecting)
                 } footer: {
-                    Text("断开后要重新扫电脑上的二维码才能连上。")
+                    VStack(spacing: 18) {
+                        Text("断开后要重新扫电脑上的二维码才能连上。")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        // 最下面：App 名字和版本，像系统设置里的"关于"
+                        VStack(spacing: 6) {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 34, height: 34)
+                                .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(LinearGradient(colors: [Color(red: 0.18, green: 0.55, blue: 1), Color(red: 0.29, green: 0.29, blue: 1)],
+                                                         startPoint: .topLeading, endPoint: .bottomTrailing)))
+                            Text("语音输入 · 第 \(Link.appVersion) 版")
+                                .font(.caption)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 8)
+                        .accessibilityElement(children: .combine)
+                    }
                 }
             }
             .navigationTitle("设置")

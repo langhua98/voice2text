@@ -34,6 +34,18 @@ struct KeyCap: ButtonStyle {
     }
 }
 
+/// 顶栏的小圆按钮：半透明圆底 + 细边，比实体键帽轻，和中间的胶囊一个风格
+struct GlassCircle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        return configuration.label
+            .background(Circle().fill(Palette.fg.opacity(pressed ? 0.14 : 0.07)))
+            .overlay(Circle().strokeBorder(Palette.fg.opacity(0.1), lineWidth: 1))
+            .scaleEffect(pressed ? 0.92 : 1)
+            .animation(.easeOut(duration: 0.12), value: pressed)
+    }
+}
+
 /// 按下时轻轻缩一下
 struct PressScale: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

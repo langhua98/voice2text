@@ -96,11 +96,11 @@ extension ContentView {
         HStack {
             Button { finishTyping(); showSettings = true } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: S(18), weight: .medium))
-                    .foregroundStyle(Palette.fg)
+                    .font(.system(size: S(17), weight: .medium))
+                    .foregroundStyle(Palette.fg.opacity(0.9))
                     .frame(width: 40, height: 40)
             }
-            .buttonStyle(KeyCap(radius: 13))
+            .buttonStyle(GlassCircle())
             .accessibilityLabel("设置")
 
             Spacer()
@@ -127,11 +127,11 @@ extension ContentView {
             // 原来的"断开"挪进设置里了（太红、离手指太近，容易误点）；这里放常用短语
             Button { finishTyping(); showPhrases = true } label: {
                 Image(systemName: "text.bubble")
-                    .font(.system(size: S(17), weight: .semibold))
-                    .foregroundStyle(Palette.fg)
+                    .font(.system(size: S(16), weight: .medium))
+                    .foregroundStyle(Palette.fg.opacity(0.9))
                     .frame(width: 40, height: 40)
             }
-            .buttonStyle(KeyCap(radius: 13))
+            .buttonStyle(GlassCircle())
             .accessibilityLabel("常用短语")
         }
         .padding(.horizontal, 16)

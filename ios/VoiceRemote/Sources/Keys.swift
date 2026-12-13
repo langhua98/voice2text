@@ -51,7 +51,7 @@ extension ContentView {
         let title = active ? "退出截屏" : a.title
         return remappable(Button { if remapKey == nil { run(a) } } label: {
             VStack(spacing: 4) {
-                Image(systemName: active ? "xmark" : a.icon).font(.system(size: S(24), weight: .semibold))
+                Image(systemName: active ? "xmark" : a.icon).font(.system(size: S(22), weight: .medium))
                 Text(title)
                     .font(.system(size: S(12), weight: .medium))
                     .tracking(active ? 0 : 0.8)
@@ -71,7 +71,7 @@ extension ContentView {
     func sideButton(_ a: KeyAction, slot: Int) -> some View {
         remappable(Button { if remapKey == nil { run(a) } } label: {
             VStack(spacing: 4) {
-                Image(systemName: a.icon).font(.system(size: S(27), weight: .semibold))
+                Image(systemName: a.icon).font(.system(size: S(25), weight: .medium))
                     .padding(.bottom, 1)
                 Text(a.title)
                     .font(.system(size: S(13), weight: .medium))

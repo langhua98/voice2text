@@ -21,7 +21,10 @@ extension ContentView {
     func timeDivider(_ s: String) -> some View {
         Text(s)
             .font(.system(size: S(11), weight: .medium))
-            .foregroundStyle(Palette.sec.opacity(0.8))
+            .foregroundStyle(Palette.sec)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Palette.fg.opacity(0.06)))
             .frame(maxWidth: .infinity)
             .padding(.top, 10)
             .padding(.bottom, 2)
