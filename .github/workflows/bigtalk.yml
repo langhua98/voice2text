@@ -1,55 +1,52 @@
-# 「大字说话」：在云端 Mac 上编译，出未签名 IPA（自己用 Sideloadly 签名安装）
 name: 大字说话 编译
-
 on:
-  push:
-    branches: [main]
-    paths: ["ios/BigTalk/**", ".github/workflows/bigtalk.yml"]
   workflow_dispatch:
-
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  build:
+  shots:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
-      - name: 准备识别用的 TinyASR
-        run: bash ios/tinyasr.sh iphoneos
-
-      - name: 生成 Xcode 工程
+      - run: bash ios/tinyasr.sh iphonesimulator
+      - name: 演示画面（只在截图时有）
+        run: |
+          python3 - <<'PY'
+          p='ios/BigTalk/Sources/BigTalkApp.swift'; s=open(p,encoding='utf-8',newline='').read()
+          a='            speaker.onDone = {'
+          assert s.count(a)==1
+          s=s.replace(a,"""            let d = UserDefaults.standard
+            if let j = d.string(forKey: "demoMsgs") { msgs = j.split(separator: "|").map { Msg(text: String($0.dropFirst()), typed: $0.first == "T") } }
+            if d.bool(forKey: "demoRun") { listener.running = true; listener.level = 0.6 }
+            if let t = d.string(forKey: "demoLive") { listener.partial = t; listener.sure = d.integer(forKey: "demoSure") }
+            if d.bool(forKey: "demoFlip") { flipped = true }
+            if d.bool(forKey: "demoErr") { listener.error = "麦克风没有声音进来，点一下重新开始" }
+"""+a)
+          open(p,'w',encoding='utf-8',newline='').write(s)
+          PY
+      - name: 编译
         working-directory: ios/BigTalk
         run: |
-          brew install xcodegen
-          xcodegen generate
-
-      - name: 编译（不签名）
-        working-directory: ios/BigTalk
+          brew install xcodegen; xcodegen generate
+          UDID=$(xcrun simctl list devices available | grep -E "iPhone 1[5-9] Pro Max" | tail -1 | grep -oE '[0-9A-F-]{36}'); echo "UDID=$UDID" >> $GITHUB_ENV
+          xcodebuild build -project BigTalk.xcodeproj -scheme BigTalk -configuration Debug -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath $RUNNER_TEMP/dd CODE_SIGNING_ALLOWED=NO | grep -E 'error:|warning: .*BigTalkApp|BUILD' ; exit ${PIPESTATUS[0]}
+      - name: 截图
         run: |
-          xcodebuild build -project BigTalk.xcodeproj -scheme BigTalk \
-            -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath $RUNNER_TEMP/dd \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} | tail -n 60
-          exit ${PIPESTATUS[0]}
-
-      - name: 打包未签名 IPA
-        run: |
-          APP=$(find $RUNNER_TEMP/dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
-          test -n "$APP"
-          mkdir -p $RUNNER_TEMP/unsigned/Payload
-          cp -R "$APP" $RUNNER_TEMP/unsigned/Payload/
-          cd $RUNNER_TEMP/unsigned && zip -qry BigTalk-unsigned.ipa Payload
-
-      - name: 发到 Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG=bigtalk-${{ github.run_number }}
-          gh release create $TAG $RUNNER_TEMP/unsigned/BigTalk-unsigned.ipa \
-            --repo ${{ github.repository }} --target ${{ github.sha }} \
-            --title "大字说话 #${{ github.run_number }}" --notes "未签名 IPA，需要自己签名后安装" --latest=false
-          echo "直链: https://github.com/${{ github.repository }}/releases/download/$TAG/BigTalk-unsigned.ipa"
+          APP=$RUNNER_TEMP/dd/Build/Products/Debug-iphonesimulator/BigTalk.app; B=com.voice2text.bigtalk
+          to() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          xcrun simctl boot $UDID; to 300 xcrun simctl bootstatus $UDID -b
+          xcrun simctl status_bar $UDID override --time "9:41" --batteryState charged --batteryLevel 100
+          xcrun simctl install $UDID "$APP"; mkdir shots
+          shot() { n=$1; shift; to 30 xcrun simctl terminate $UDID $B 2>/dev/null || true; to 60 xcrun simctl launch $UDID $B "$@" || true; sleep 5; to 30 xcrun simctl io $UDID screenshot shots/$n.png || true; }
+          M="S你好，好久不见！|T最近还好吗？|S我挺好的，刚搬了新家。|T恭喜！新家在哪里？"
+          shot 1-empty
+          shot 2-chat -demoMsgs "$M"
+          shot 3-live -demoMsgs "$M" -demoRun YES -demoLive "在公园旁边，周末过来一起吃饭" -demoSure 9
+          shot 4-flip -demoMsgs "$M" -demoFlip YES
+          shot 5-big -demoMsgs "$M" -fontSize 82 -demoErr YES
+          /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" -c "Add :UISupportedInterfaceOrientations array" -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationLandscapeRight" "$APP/Info.plist"
+          xcrun simctl install $UDID "$APP"
+          shot 6-wide -demoMsgs "$M" -demoRun YES -demoLive "在公园旁边，周末过来一起吃饭" -demoSure 9
+      - uses: actions/upload-artifact@v4
+        with: { name: shots, path: shots }
