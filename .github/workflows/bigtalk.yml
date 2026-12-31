@@ -17,6 +17,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 准备识别用的 TinyASR
+        run: bash ios/tinyasr.sh iphoneos
+
       - name: 生成 Xcode 工程
         working-directory: ios/BigTalk
         run: |

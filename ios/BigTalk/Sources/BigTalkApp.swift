@@ -1,5 +1,4 @@
 import AVFoundation
-import Speech
 import SwiftUI
 
 // 大字说话：和听障朋友面对面交流
@@ -21,7 +20,8 @@ struct Msg: Identifiable, Codable, Equatable {
     var t = Date()
 }
 
-// MARK: - 听：手机自己识别，停顿 1.2 秒算一句
+// MARK: - 听：麦克风的声音转成 16kHz，交给 TinyASR 在手机上识别，不联网。停顿 1.2 秒算一句
+// 断句和出字在 TinyEngine.swift 里，和「语音输入」App 共用同一份
 final class Listener: ObservableObject {
     @Published var running = false
     @Published var partial = ""
@@ -30,129 +30,141 @@ final class Listener: ObservableObject {
     var onSentence: ((String) -> Void)?
 
     private let engine = AVAudioEngine()
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
-    private var task: SFSpeechRecognitionTask?
-    private var silence: DispatchWorkItem?
-    private var gen = 0
-    private let lock = NSLock()
-    private var _request: SFSpeechAudioBufferRecognitionRequest?
-    private var request: SFSpeechAudioBufferRecognitionRequest? {
-        get { lock.lock(); defer { lock.unlock() }; return _request }
-        set { lock.lock(); _request = newValue; lock.unlock() }
+    private let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(TinyEngine.sampleRate),
+                                          channels: 1, interleaved: false)!
+    private let queue = DispatchQueue(label: "tinyasr", qos: .userInitiated)   // 识别都在这里，不占主线程
+    private let tiny = TinyEngine()    // 只在 queue 里用
+    private var listening = false      // 只在 queue 里读写：false 时收到的声音不识别
+
+    init() {
+        tiny.silence = 1.2
+        tiny.onPartial = { [weak self] t in self?.deliver { $0.partial = t } }
+        tiny.onFinal = { [weak self] t in self?.deliver { $0.partial = ""; $0.onSentence?(t) } }
+        queue.async { self.loadModel() }   // 打开 App 就先加载好，第一次说话不用等
     }
 
     func toggle() { running ? stop() : start() }
 
     func start() {
         guard !running else { return }
-        SFSpeechRecognizer.requestAuthorization { st in
+        AVAudioSession.sharedInstance().requestRecordPermission { ok in
             DispatchQueue.main.async {
-                guard st == .authorized else {
-                    self.error = "请到 设置 → 大字说话，打开「语音识别」"
-                    return
-                }
-                AVAudioSession.sharedInstance().requestRecordPermission { ok in
-                    DispatchQueue.main.async {
-                        if ok { self.begin() } else { self.error = "请到 设置 → 大字说话，打开「麦克风」" }
-                    }
-                }
+                guard ok else { self.error = "请到 设置 → 大字说话，打开「麦克风」"; return }
+                guard !self.running else { return }
+                self.begin()
             }
         }
     }
 
     private func begin() {
-        guard recognizer?.isAvailable == true else {
-            error = "语音识别现在用不了，检查一下网络"
-            return
-        }
         let s = AVAudioSession.sharedInstance()
+        let input = engine.inputNode
         do {
-            try s.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
+            try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
             try s.setActive(true, options: .notifyOthersOnDeactivation)
-            let input = engine.inputNode
-            let fmt = input.outputFormat(forBus: 0)
+            let inFormat = input.outputFormat(forBus: 0)
+            guard inFormat.sampleRate > 0, inFormat.channelCount > 0,
+                  let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
+                error = "麦克风现在用不了，可能被别的 App 占着"
+                return
+            }
             input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
-                guard let self else { return }
-                self.request?.append(buf)
-                if let ch = buf.floatChannelData?[0] {
-                    let n = Int(buf.frameLength)
-                    var sum: Float = 0
-                    for i in stride(from: 0, to: n, by: 4) { sum += ch[i] * ch[i] }
-                    let rms = sqrt(sum / Float(max(1, n / 4)))
-                    DispatchQueue.main.async { self.level = min(1, Double(rms) * 12) }
-                }
+            input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buf, _ in
+                self?.convert(buf, with: converter)
             }
             engine.prepare()
             try engine.start()
-            running = true
-            error = nil
-            UIApplication.shared.isIdleTimerDisabled = true
-            newTask()
         } catch {
+            input.removeTap(onBus: 0)
             self.error = "麦克风打不开：\(error.localizedDescription)"
-            stop()
+            return
         }
-    }
-
-    private func newTask() {
-        task?.cancel()
-        gen += 1
-        let g = gen
-        let r = SFSpeechAudioBufferRecognitionRequest()
-        r.shouldReportPartialResults = true
-        r.addsPunctuation = true
-        request = r
-        task = recognizer?.recognitionTask(with: r) { [weak self] res, err in
-            DispatchQueue.main.async {
-                guard let self, g == self.gen else { return }
-                if let res {
-                    self.partial = res.bestTranscription.formattedString
-                    self.armSilence()
-                    if res.isFinal { self.commit(); return }
-                }
-                if err != nil {
-                    // 没听到声音 / 网络断了：稍等再接着听，别一直狂试
-                    let empty = self.partial.isEmpty
-                    self.commit(restart: false)
-                    if self.running {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + (empty ? 0.6 : 0)) {
-                            if self.running && self.gen == g + 1 { self.newTask() }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func armSilence() {
-        silence?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.commit() }
-        silence = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: w)
-    }
-
-    /// 这一句说完了：交出去，再开一句
-    private func commit(restart: Bool = true) {
-        silence?.cancel()
-        let t = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        running = true
+        error = nil
         partial = ""
-        if !t.isEmpty { onSentence?(t) }
-        if restart && running { newTask() } else { gen += 1 }
+        UIApplication.shared.isIdleTimerDisabled = true
+        queue.async {
+            self.loadModel()
+            if let why = self.tiny.begin() {
+                DispatchQueue.main.async {
+                    self.stop()
+                    self.error = "识别没启动：" + why
+                }
+                return
+            }
+            self.listening = true
+        }
     }
 
+    /// 停止；正在说的这句收尾、交出去之后才返回（后面可能马上要念字）
     func stop() {
-        commit(restart: false)
+        guard running else { return }
         running = false
         level = 0
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
-        request?.endAudio()
-        request = nil
-        task?.cancel()
-        task = nil
+        queue.sync {
+            self.listening = false
+            self.tiny.finish()
+        }
+        flush()
+        partial = ""
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    /// 只在 queue 里
+    private func loadModel() {
+        guard !tiny.isLoaded else { return }
+        guard let m = Bundle.main.path(forResource: "zh", ofType: "tzf"),
+              let v = Bundle.main.path(forResource: "silero_vad", ofType: "onnx") else {
+            NSLog("TinyASR：安装包里没有模型")
+            return
+        }
+        var cores: Int32 = 2               // 只用性能核：大小核混着用反而慢
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nil, 0) != 0 { cores = 2 }
+        if let why = tiny.load(model: m, vad: v, threads: Int(min(4, cores))) { NSLog("TinyASR：%@", why) }
+    }
+
+    // 结果按顺序交给主线程
+    private let outLock = NSLock()
+    private var out: [(Listener) -> Void] = []
+
+    /// 在 queue 里调用
+    private func deliver(_ f: @escaping (Listener) -> Void) {
+        outLock.lock(); out.append(f); outLock.unlock()
+        DispatchQueue.main.async { self.flush() }
+    }
+
+    private func flush() {
+        outLock.lock(); let got = out; out = []; outLock.unlock()
+        for f in got { f(self) }
+    }
+
+    /// 录音线程里：转成 16kHz，交给识别队列
+    private func convert(_ buf: AVAudioPCMBuffer, with converter: AVAudioConverter) {
+        let ratio = outFormat.sampleRate / buf.format.sampleRate
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * ratio) + 64
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else { return }
+        var given = false
+        var err: NSError?
+        let status = converter.convert(to: pcm, error: &err) { _, st in
+            if given { st.pointee = .noDataNow; return nil }
+            given = true
+            st.pointee = .haveData
+            return buf
+        }
+        guard status != .error, pcm.frameLength > 0, let ch = pcm.floatChannelData else { return }
+        let x = Array(UnsafeBufferPointer(start: ch[0], count: Int(pcm.frameLength)))
+        var acc: Float = 0
+        for v in x { acc += v * v }
+        let lv = min(1, Double((acc / Float(x.count)).squareRoot()) * 12)
+        DispatchQueue.main.async { if self.running { self.level = lv } }
+        queue.async {
+            guard self.listening else { return }
+            self.tiny.feed(x)
+        }
     }
 }
 
