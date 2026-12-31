@@ -421,7 +421,7 @@ struct ContentView: View {
                     }
                     if !listener.partial.isEmpty {
                         (Text(String(listener.partial.prefix(listener.sure))).foregroundColor(Ink.live)
-                            + Text(String(listener.partial.dropFirst(listener.sure))).foregroundColor(Ink.live.opacity(0.5)))
+                            + Text(String(listener.partial.dropFirst(listener.sure))).foregroundColor(Ink.live.opacity(0.6)))
                             .font(.system(size: size, weight: .bold))
                             .lineSpacing(size * 0.1)
                             .frame(maxWidth: .infinity, alignment: .leading)
