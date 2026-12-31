@@ -278,13 +278,16 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 }
 
 // MARK: - 界面
-/// 颜色：只用黑、白、灰。黑底白字；对方打的字放在灰框里；旧的话、还没确定的字用灰一点的白
+/// 颜色：近黑的底、干净的白字，只有能点的主按钮是蓝色。大字最亮，别的都退到后面
 private enum Ink {
-    static let back = Color.black
-    static let panel = Color(white: 0.15)
-    static let text = Color.white
-    static let old = Color(white: 0.64)
-    static let draft = Color(white: 0.55)
+    static let back = Color(white: 0.05)
+    static let panel = Color(white: 0.13)              // 框、输入框、上面的小按钮
+    static let text = Color(white: 0.95)
+    static let old = Color(white: 0.62)                // 说过的话
+    static let draft = Color(white: 0.56)              // 还没确定的字
+    static let quiet = Color(white: 0.80)              // 上面小按钮的字
+    static let blue = Color(red: 0.17, green: 0.40, blue: 0.85)
+    static let wave = Color(red: 0.42, green: 0.64, blue: 1)       // 正在听时跳动的竖条
 }
 
 /// 跟着说话声跳的几根竖条
@@ -365,10 +368,10 @@ struct ContentView: View {
             Button { flipped.toggle() } label: {
                 Label(flipped ? "转回来" : "转给对方", systemImage: flipped ? "arrow.uturn.backward" : "arrow.up.arrow.down")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(flipped ? Color.black : Color.white)
+                    .foregroundStyle(flipped ? Color.black : Ink.quiet)
                     .padding(.horizontal, 16)
                     .frame(height: 46)
-                    .background(Capsule().fill(flipped ? Color.white : Ink.panel))
+                    .background(Capsule().fill(flipped ? Ink.text : Ink.panel))
             }
             Menu {
                 Toggle(isOn: $speakTyped) { Label("念出对方打的字", systemImage: "speaker.wave.2") }
@@ -377,7 +380,7 @@ struct ContentView: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Ink.quiet)
                     .frame(width: 46, height: 46)
                     .background(Circle().fill(Ink.panel))
             }
@@ -391,7 +394,7 @@ struct ContentView: View {
         Button(action: action) {
             Text("字")
                 .font(.system(size: font, weight: .bold))
-                .foregroundStyle(.white.opacity(off ? 0.3 : 1))
+                .foregroundStyle(Ink.quiet.opacity(off ? 0.35 : 1))
                 .frame(width: 56, height: 46)
                 .contentShape(Rectangle())
         }
@@ -412,7 +415,7 @@ struct ContentView: View {
     private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: size * 0.4) {
+                LazyVStack(alignment: .leading, spacing: size * 0.5) {
                     ForEach(Array(msgs.enumerated()), id: \.element.id) { i, m in
                         let last = i == msgs.count - 1 && listener.partial.isEmpty
                         row(m, last: last)
@@ -421,7 +424,7 @@ struct ContentView: View {
                         (Text(String(listener.partial.prefix(listener.sure))).foregroundColor(Ink.text)
                             + Text(String(listener.partial.dropFirst(listener.sure))).foregroundColor(Ink.draft))
                             .font(.system(size: size, weight: .bold))
-                            .lineSpacing(size * 0.1)
+                            .lineSpacing(size * 0.16)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 4)
                             .textSelection(.enabled)
@@ -446,9 +449,9 @@ struct ContentView: View {
                 .font(.system(size: 36, weight: .heavy))
                 .foregroundStyle(Ink.text)
             if !wide {
-                hint("mic.fill", "点下面的白按钮说话，字会显示在这里")
+                hint("mic.fill", "点下面的蓝按钮说话，字会显示在这里")
                 hint("keyboard", "对方在输入框打字回你，手机会念出来")
-                hint("arrow.up.arrow.down", "点「转给对方」，字倒过来给对面的人看")
+                hint("arrow.up.arrow.down", "点「转给对方」，字倒过来给对面看")
             }
         }
         .padding(.horizontal, 26)
@@ -465,7 +468,7 @@ struct ContentView: View {
                 .background(Circle().fill(Ink.panel))
             Text(text)
                 .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(Ink.quiet)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -475,18 +478,18 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 6) {
             if m.typed {
                 Label("对方打字", systemImage: "keyboard")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Ink.old)
             }
             Text(m.text)
-                .font(.system(size: last ? size : size * 0.72, weight: last ? .bold : .semibold))
-                .lineSpacing((last ? size : size * 0.72) * 0.1)
+                .font(.system(size: last ? size : size * 0.62, weight: last ? .bold : .medium))
+                .lineSpacing((last ? size : size * 0.62) * 0.16)
                 .foregroundStyle(last ? Ink.text : Ink.old)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
         }
         .padding(.horizontal, m.typed ? 16 : 4)
-        .padding(.vertical, m.typed ? 14 : 0)
+        .padding(.vertical, m.typed ? 16 : 0)
         .background {
             if m.typed { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Ink.panel) }
         }
@@ -512,10 +515,10 @@ struct ContentView: View {
 
     private var inputBar: some View {
         HStack(alignment: .bottom, spacing: 10) {
-            TextField("", text: $input, prompt: Text("对方在这里打字…").foregroundColor(.white.opacity(0.45)), axis: .vertical)
+            TextField("", text: $input, prompt: Text("对方在这里打字…").foregroundColor(Ink.old), axis: .vertical)
                 .font(.system(size: 24, weight: .medium))
                 .foregroundStyle(.white)
-                .tint(Ink.text)
+                .tint(Ink.wave)
                 .lineLimit(1...4)
                 .focused($typing)
                 .submitLabel(.send)
@@ -525,14 +528,14 @@ struct ContentView: View {
                 .padding(.vertical, 12)
                 .frame(minHeight: 56)
                 .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Ink.panel))
-                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Ink.text.opacity(typing ? 0.6 : 0), lineWidth: 1.5))
+                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Ink.wave.opacity(typing ? 0.8 : 0), lineWidth: 1.5))
             if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button(action: sendTyped) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(.white)
                         .frame(width: 56, height: 56)
-                        .background(Circle().fill(Ink.text))
+                        .background(Circle().fill(Ink.blue))
                 }
                 .accessibilityLabel("显示出来")
             } else if typing {
@@ -557,24 +560,24 @@ struct ContentView: View {
         } label: {
             HStack(spacing: 12) {
                 if listener.running {
-                    LevelBars(level: listener.level)
+                    LevelBars(level: listener.level).foregroundStyle(Ink.wave)
                 } else {
                     Image(systemName: speaker.speaking ? "speaker.wave.2.fill" : "mic.fill")
-                        .font(.system(size: small ? 24 : 30, weight: .bold))
+                        .font(.system(size: small ? 22 : 27, weight: .bold))
                         .frame(width: 44)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(listener.running ? "正在听" : speaker.speaking ? "正在念" : "点一下说话")
-                        .font(.system(size: small ? 21 : 26, weight: .bold))
+                        .font(.system(size: small ? 20 : 24, weight: .bold))
                     if listener.running && !small {
-                        Text("点一下停").font(.system(size: 15, weight: .medium)).opacity(0.85)
+                        Text("点一下停").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.old)
                     }
                 }
             }
-            .foregroundStyle(listener.running ? Ink.text : .black)
+            .foregroundStyle(Ink.text)
             .frame(maxWidth: .infinity)
-            .frame(height: small ? 56 : 84)
-            .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(listener.running ? Ink.panel : Ink.text))
+            .frame(height: small ? 56 : 76)
+            .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(listener.running ? Ink.panel : Ink.blue))
         }
         .animation(.easeInOut(duration: 0.2), value: listener.running)
         .accessibilityLabel(listener.running ? "停止说话" : "开始说话")
