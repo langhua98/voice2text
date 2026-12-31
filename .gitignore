@@ -15,6 +15,9 @@ ios/signing/
 *.mobileprovision
 *.p8
 
+# 识别用的 TinyASR（源码编译出来的库 + 38MB 模型），由 ios/tinyasr.sh 现下载现编译
+ios/VoiceRemote/TinyASR/
+
 # XcodeGen 生成的东西
 ios/VoiceRemote/*.xcodeproj
 ios/VoiceRemote/Sources/Info.plist

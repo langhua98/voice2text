@@ -10,7 +10,7 @@ import subprocess
 
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-PHONE_PATHS = ["ios/VoiceRemote", ".github/workflows/ios.yml"]   # 改了这些，云端才编译手机 App（和 ios.yml 的 paths 一致）
+PHONE_PATHS = ["ios/VoiceRemote", "ios/tinyasr.sh", ".github/workflows/ios.yml"]   # 改了这些，云端才编译手机 App（和 ios.yml 的 paths 一致）
 
 
 def _git(*args):

@@ -9,7 +9,13 @@ targets:
   VoiceRemote:
     type: application
     platform: iOS
-    sources: [Sources, Shared]
+    sources:
+      - Sources
+      - Shared
+      - path: TinyASR/zh.tzf              # 中文识别模型和人声检测（ios/tinyasr.sh 下载，不进仓库）
+        buildPhase: resources
+      - path: TinyASR/silero_vad.onnx
+        buildPhase: resources
     dependencies:
       - target: VoiceRemoteWatch       # Apple Watch App，装 iPhone App 时一起装到手表上
       - target: VoiceRemoteWidgets     # 锁屏/控制中心按钮、灵动岛
@@ -17,8 +23,12 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.voice2text.remote   # 改成你自己账号下的 Bundle ID
         SWIFT_VERSION: "5.0"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/VoiceRemote-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/TinyASR/include
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/TinyASR/lib/$(PLATFORM_NAME)
+        OTHER_LDFLAGS: -ltinyasr
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "1.0"
+        MARKETING_VERSION: "1.1"
         CURRENT_PROJECT_VERSION: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon        # Sources/Assets.xcassets 里的图标
         # DEVELOPMENT_TEAM: XXXXXXXXXX                     # 填你的 Team ID，或在 Xcode 里选
@@ -31,7 +41,6 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSMicrophoneUsageDescription: 需要麦克风来听你说话，转成文字发到电脑。
-        NSSpeechRecognitionUsageDescription: 需要语音识别把你说的话变成文字。
         NSLocalNetworkUsageDescription: 需要访问局域网，找到并连接你的电脑。
         NSCameraUsageDescription: 扫电脑上的二维码来连接。
         NSPhotoLibraryAddUsageDescription: 把电脑屏幕的截图存到相册。
@@ -50,7 +59,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.voice2text.remote.widgets
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.0"
+        MARKETING_VERSION: "1.1"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "1"
     info:
@@ -68,7 +77,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.voice2text.remote.watchkitapp
         SWIFT_VERSION: "5.0"
-        MARKETING_VERSION: "1.0"
+        MARKETING_VERSION: "1.1"
         CURRENT_PROJECT_VERSION: "1"
         TARGETED_DEVICE_FAMILY: "4"
     info:

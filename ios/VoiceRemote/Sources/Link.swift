@@ -41,11 +41,8 @@ final class Link: ObservableObject {
         }
     }
 
-    /// 电脑识别时，电脑发回来的消息
+    /// 电脑发来的消息
     enum ServerMessage {
-        case partial(String)              // S P：正在说的这句
-        case final(Int, String)           // S F：这句说完了（已打到电脑上）
-        case corrected(Int, String)       // S C：AI 纠错后的这句（电脑上已替换）
         case error(String)                // S E：出错提示
         case target(String, String, String)          // S W：字会打到哪儿（软件、窗口标题、风格）
         case command(String, String)                 // S X：执行了语音命令（命令名、说的话）
@@ -60,7 +57,7 @@ final class Link: ObservableObject {
         case screen(Data)                            // S I：电脑整个屏幕的截图（JPEG）
     }
 
-    /// 收到电脑识别的消息（主线程）
+    /// 收到电脑的消息（主线程）
     var onMessage: (ServerMessage) -> Void = { _ in }
 
     static let defaultPort: UInt16 = 47890
@@ -518,25 +515,14 @@ final class Link: ObservableObject {
             if let v = Int(String(rest).trimmingCharacters(in: .whitespaces)) { onMessage(.phoneLatest(v)) }
         case "V":
             onMessage(.pcVersion(Int(String(rest).trimmingCharacters(in: .whitespaces)) ?? 0))
-        case "F", "C":
-            let parts = rest.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
-            guard let first = parts.first, let id = Int(first) else { return }
-            let text = parts.count > 1 ? Link.unescape(String(parts[1])) : ""
-            onMessage(kind == "F" ? .final(id, text) : .corrected(id, text))
         default:
             break
         }
     }
 
     // MARK: 发命令
-    /// 电脑识别：开始发声音
-    func audioStart() { send("AUDIO START 16000") }
-    /// 一段 16kHz 单声道 Int16 小端 PCM
-    func audio(_ pcm: Data) { send("A " + pcm.base64EncodedString()) }
-    /// 不说了，电脑把最后一句收尾
-    func audioStop() { send("AUDIO STOP") }
-    /// 按了停止：电脑马上停，没识别完的声音不要了，也不再打字、不再改字
-    func audioHalt() { send("AUDIO HALT") }
+    /// 按了停止：已经打上去的半句留着，电脑不再改它
+    func halt() { send("AUDIO HALT") }
 
     /// 识别中的整句（会不断变化）
     func partial(_ text: String) { send("P " + Link.escape(text)) }

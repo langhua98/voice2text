@@ -246,78 +246,50 @@ extension ContentView {
         let on = headset && link.isConnected
         if on {
             headsetCtl.start()
-            if usePC { recorder.standby(true) }
+            speech.standby(true)
         } else {
-            recorder.standby(false)
+            speech.standby(false)
             headsetCtl.stop()
         }
     }
 
-    // MARK: 两种识别方式
-    var usePC: Bool { engine != "phone" }
-    var micRunning: Bool { usePC ? recorder.running : speech.running }
-    var currentText: String { usePC ? pcCurrent : speech.current }
-    var micError: String? { usePC ? (recorder.error ?? serverError) : speech.error }
+    // MARK: 说话（在手机上识别）
+    var micRunning: Bool { speech.running }
+    var currentText: String { speech.current }
+    var micError: String? { speech.error ?? serverError }
 
     func startMic() {
         finishTyping()
-        if usePC { recorder.start() } else { speech.start() }
+        serverError = nil
+        speech.start()
     }
 
-    /// 停止收音，界面马上回到平时的样子；电脑识别时，这句最后的结果过一会儿（约 0.3 秒）自己发回来
-    func stopMic() {
-        recorder.stop()
-        speech.stop()
+    /// 停止收音，正在说的这句收尾打到电脑上。
+    /// wait = false：界面马上回到平时的样子，最后几个字晚一点点自己打出来
+    func stopMic(wait: Bool = true) {
+        speech.stop(wait: wait)
     }
 
     /// 按了停止（轻点结束、灵动岛的「结束」、捏耳机、扣下手机）：不管在干什么，马上停。
     /// 没识别完的不要了，电脑也不再打字、不再改字；已经实时打到电脑上的半句留着，也记进历史
     func haltMic() {
-        let pc = usePC && recorder.running
-        let ph = !usePC && speech.running
-        guard pc || ph else { stopMic(); return }
-        link.audioHalt()                     // 先让电脑停，再关麦克风（关麦时剩下的一点声音电脑会扔掉）
-        let realtime = UserDefaults.standard.object(forKey: "realtime") as? Bool ?? true
-        let shown = pc ? pcCurrent : (realtime ? speech.current : "")
-        if pc { recorder.stop() } else { speech.halt() }
-        pcCurrent = ""
-        let t = shown.trimmingCharacters(in: .whitespaces)
+        guard speech.running else { return }
+        let half = speech.halt()
+        link.halt()                          // 已经打上去的半句留着，电脑别把它当成还会变的字
+        let typed = UserDefaults.standard.object(forKey: "realtime") as? Bool ?? true   // 没开「边说边出字」：半句还没打上去
+        let t = (typed ? half : "").trimmingCharacters(in: .whitespaces)
         if !t.isEmpty {
             appendLine(Line(text: t))
             tailIntact = false               // 半句话，不能当整句撤销
         }
     }
 
-    /// 电脑识别的结果
+    /// 电脑发来的消息
     func handleServer(_ m: Link.ServerMessage) {
         switch m {
-        case .partial(let t):
-            pcCurrent = t
-            serverError = nil
-        case .final(let id, let t):
-            pcCurrent = ""
-            serverError = nil
-            if !t.isEmpty {
-                appendLine(Line(text: t, sid: id))
-                tailIntact = true
-                markSent(t)
-            }
-        case .corrected(let id, let t):
-            guard let i = history.lastIndex(where: { $0.sid == id }), history[i].text != t else { return }
-            if history[i].orig == nil { history[i].orig = history[i].text }
-            history[i].text = t
-            history[i].fixed = true
-            let uid = history[i].id
-            if editingID == uid && synced != t {
-                // 正在改这句：电脑上已经换成纠错后的，跟着换
-                synced = t
-                draft = t
-            }
-            flashIDs.insert(uid)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { flashIDs.remove(uid) }
         case .error(let e):
             serverError = e
-            recorder.stop()
+            speech.halt()
         case .windowAdmin(let a):
             targetAdmin = a
         case .adminState(let st):
@@ -387,21 +359,16 @@ extension ContentView {
                                        "paste": "粘贴", "cut": "剪切", "save": "保存", "screenshot": "截屏",
                                        "escape": "Esc"]
 
-    /// 语音命令 / 语音改字那句话本身不算记录：手机识别时它已经进了记录，删掉；电脑识别时清掉正在说的
+    /// 语音命令 / 语音改字那句话本身不算记录：它已经进了记录，删掉
     func dropSpoken(_ spoken: String) {
-        pcCurrent = ""
-        if !usePC, let last = history.last, last.text == spoken { history.removeLast() }
+        if let last = history.last, last.text == spoken { history.removeLast() }
     }
 
     /// 正在说的那句没说完：整句撤掉；否则删掉上一句打出去的字
     func undo() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         if !currentText.isEmpty {
-            if usePC {
-                pcCurrent = ""            // 电脑丢掉这句并删掉已打的字
-            } else {
-                speech.dropSentence()
-            }
+            speech.dropSentence()
             link.cancelSentence()
         } else if let last = history.last {
             // 合并过的（×2）：电脑上打了好几遍，撤销一遍

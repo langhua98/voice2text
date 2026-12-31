@@ -1,37 +1,30 @@
 import AVFoundation
-import Speech
 import UIKit
 
-/// 用苹果自带的语音识别，一边说一边出字。
-/// 停顿一下（默认 1 秒）就算一句话说完，接着听下一句。
+/// 收音 + 识别：麦克风的声音转成 16kHz，交给 TinyASR 在手机上识别，一边说一边出字。
+/// 停顿一下（默认 1 秒）就算一句话说完，接着听下一句。不联网。
+/// 声音全部交给它，不按音量丢（以前收音时太小声的会被丢掉，认出来的字就乱了）。
 final class Speech: ObservableObject {
     @Published var running = false
     @Published var current = ""        // 正在说的这句
     @Published var error: String?
+    let meter = LevelMeter()           // 音量：说话板的声波和灵动岛跟着跳
 
     var onPartial: (String) -> Void = { _ in }
     var onFinal: (String) -> Void = { _ in }
-    var silence: TimeInterval = 1.0
-    var preferOnDevice = true          // 手机上离线识别：快、没有次数限制
-    let meter = LevelMeter()           // 音量：说话板的声波和灵动岛跟着跳
-    private var lastMeter = Date.distantPast
+    var silence: TimeInterval = 1.0 { didSet { let v = silence; queue.async { self.tiny.silence = v } } }
+
+    /// 耳机模式：麦克风一直开着待命（App 在后台也能开始说话），不说话时不识别
+    private(set) var standingBy = false
 
     private let engine = AVAudioEngine()
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
-    private var task: SFSpeechRecognitionTask?
-    private var gen = 0                // 每句一个编号，旧任务迟到的回调直接丢掉
-    private var silenceWork: DispatchWorkItem?
-    private var segmentStart = Date()
-
-    // 录音线程和主线程都会碰 request，加个锁
-    private let lock = NSLock()
-    private var _request: SFSpeechAudioBufferRecognitionRequest?
-    private var request: SFSpeechAudioBufferRecognitionRequest? {
-        get { lock.lock(); defer { lock.unlock() }; return _request }
-        set { lock.lock(); _request = newValue; lock.unlock() }
-    }
-
-    var onDeviceSupported: Bool { recognizer?.supportsOnDeviceRecognition ?? false }
+    private let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(TinyEngine.sampleRate),
+                                          channels: 1, interleaved: false)!
+    private let queue = DispatchQueue(label: "tinyasr", qos: .userInitiated)   // 识别都在这里，不占主线程
+    private let tiny = TinyEngine()    // 只在 queue 里用
+    private var listening = false      // 只在 queue 里读写：false 时收到的声音不识别
+    private var epoch = 0              // 主线程：丢掉一句、马上停时加一，之前的结果迟到了就不要
+    private var liveEpoch = 0          // 只在 queue 里读写：现在识别的是哪一轮的
 
     init() {
         // 来电话、闹钟、别的 App 抢了麦克风：先停下，已经说的字照样发出去
@@ -41,164 +34,211 @@ final class Speech: ObservableObject {
                   AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
             self?.stop()
         }
+        tiny.onPartial = { [weak self] t in self?.deliver { $0.current = t; $0.onPartial(t) } }
+        tiny.onFinal = { [weak self] t in self?.deliver { $0.current = ""; $0.onFinal(t) } }
+        queue.async { self.loadModel() }   // 打开 App 就先加载好，第一次说话不用等
     }
 
-    func toggle() { running ? stop() : start() }
-
+    // MARK: 开始 / 停止
     func start() {
         guard !running else { return }
-        SFSpeechRecognizer.requestAuthorization { st in
+        if engine.isRunning {              // 耳机模式待命中：直接开始识别
+            began()
+            return
+        }
+        AVAudioSession.sharedInstance().requestRecordPermission { ok in
             DispatchQueue.main.async {
-                guard st == .authorized else { self.error = "请到 设置 里允许「语音识别」"; return }
-                AVAudioSession.sharedInstance().requestRecordPermission { ok in
-                    DispatchQueue.main.async {
-                        guard ok else { self.error = "请到 设置 里允许使用「麦克风」"; return }
-                        self.begin()
-                    }
-                }
+                guard ok else { self.error = "请到 设置 里允许使用「麦克风」"; return }
+                guard !self.running, self.openMic() else { return }
+                self.began()
             }
         }
     }
 
-    private func begin() {
-        guard let recognizer, recognizer.isAvailable else {
-            error = "语音识别现在用不了，检查一下网络"
-            return
-        }
-        do {
-            let s = AVAudioSession.sharedInstance()
-            try s.setCategory(.record, mode: .measurement, options: .duckOthers)
-            try s.setActive(true, options: .notifyOthersOnDeactivation)
-            let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
-                error = "麦克风现在用不了，可能被别的 App 占着"
-                return
-            }
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
-                self?.request?.append(buf)
-                self?.measure(buf)
-            }
-            engine.prepare()
-            try engine.start()
-        } catch {
-            self.error = "麦克风打不开：\(error.localizedDescription)"
-            return
-        }
+    private func began() {
         error = nil
+        current = ""
         running = true
         UIApplication.shared.isIdleTimerDisabled = true   // 说话时不锁屏
-        newSegment()
+        restart()
     }
 
-    /// 录音线程里算音量，一秒最多 10 次，和电脑识别时的算法一样
-    private func measure(_ buf: AVAudioPCMBuffer) {
-        let now = Date()
-        guard now.timeIntervalSince(lastMeter) > 0.1, let ch = buf.floatChannelData, buf.frameLength > 0 else { return }
-        lastMeter = now
-        let n = Int(buf.frameLength)
-        var acc: Float = 0
-        for i in 0..<n { let x = ch[0][i]; acc += x * x }
-        let lv = min(1, Double((acc / Float(n)).squareRoot()) * 8)
-        DispatchQueue.main.async { self.meter.level = lv }
-    }
-
-    func stop() {
+    /// 停止，正在说的这句收尾发出去。
+    /// wait = true：等它收尾完再返回（后面马上要往电脑上打别的字、按键，顺序不能乱）
+    func stop(wait: Bool = true) {
         guard running else { return }
-        meter.level = 0
-        running = false
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        UIApplication.shared.isIdleTimerDisabled = false
-        commit(current)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        closeMic()
+        let work = {
+            self.listening = false
+            self.tiny.finish()
+        }
+        if wait {
+            queue.sync(execute: work)
+            flush()
+        } else {
+            queue.async(execute: work)
+        }
     }
 
     /// 按了停止：马上停，正在说的这句不再发出去（返回已经显示出来的半句）
     @discardableResult
     func halt() -> String {
         guard running else { return "" }
-        meter.level = 0
-        running = false
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        UIApplication.shared.isIdleTimerDisabled = false
-        silenceWork?.cancel()
-        gen += 1                     // 旧任务迟到的结果直接丢掉
-        task?.cancel()
-        task = nil
-        request = nil
+        closeMic()
+        epoch += 1
+        queue.async {
+            self.listening = false
+            self.tiny.cancel()
+        }
         let t = current
         current = ""
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         return t
     }
 
     /// 不要正在说的这句了，重新开始听
     func dropSentence() {
-        silenceWork?.cancel()
+        epoch += 1
         current = ""
-        if running { newSegment() }
+        if running { restart() }
     }
 
-    private func newSegment() {
-        gen += 1
-        let g = gen
-        task?.cancel()
-        guard let recognizer else { return }
-        let r = SFSpeechAudioBufferRecognitionRequest()
-        r.shouldReportPartialResults = true
-        if #available(iOS 16, *) { r.addsPunctuation = true }
-        if preferOnDevice && recognizer.supportsOnDeviceRecognition { r.requiresOnDeviceRecognition = true }
-        request = r
-        current = ""
-        segmentStart = Date()
-        task = recognizer.recognitionTask(with: r) { [weak self] result, err in
-            DispatchQueue.main.async {
-                guard let self, g == self.gen else { return }
-                if let result {
-                    let t = result.bestTranscription.formattedString
-                    if result.isFinal { self.commit(t); return }
-                    if t != self.current {
-                        self.current = t
-                        self.onPartial(t)
-                    }
-                    self.armSilence()
-                } else if err != nil {
-                    // 出错了（比如一直没说话、到了时长上限）：已有的字定下来，接着听
-                    self.commit(self.current)
+    private func restart() {
+        let e = epoch
+        queue.async {
+            self.liveEpoch = e
+            self.loadModel()
+            if let why = self.tiny.begin() {
+                self.listening = false
+                DispatchQueue.main.async {
+                    _ = self.halt()
+                    self.error = "识别没启动：" + why
                 }
+                return
             }
+            self.listening = true
         }
     }
 
-    private func armSilence() {
-        silenceWork?.cancel()
-        if Date().timeIntervalSince(segmentStart) > 50 {   // 苹果单次识别有约 1 分钟上限
-            commit(current)
+    /// 只在 queue 里
+    private func loadModel() {
+        guard !tiny.isLoaded else { return }
+        guard let m = Bundle.main.path(forResource: "zh", ofType: "tzf"),
+              let v = Bundle.main.path(forResource: "silero_vad", ofType: "onnx") else {
+            NSLog("TinyASR：安装包里没有模型")
             return
         }
-        let w = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.commit(self.current)
-        }
-        silenceWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + silence, execute: w)
+        var cores: Int32 = 2               // 只用性能核：大小核混着用反而慢
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nil, 0) != 0 { cores = 2 }
+        if let why = tiny.load(model: m, vad: v, threads: Int(min(4, cores))) { NSLog("TinyASR：%@", why) }
     }
 
-    private func commit(_ text: String) {
-        silenceWork?.cancel()
-        let t = text.trimmingCharacters(in: .whitespaces)
-        if !t.isEmpty { onFinal(t) }
-        current = ""
-        if running {
-            newSegment()
-        } else {
-            gen += 1
-            task?.cancel()
-            task = nil
-            request = nil
+    // MARK: 结果交给主线程（按顺序）
+    private let outLock = NSLock()
+    private var out: [(Int, (Speech) -> Void)] = []
+
+    /// 在 queue 里调用
+    private func deliver(_ f: @escaping (Speech) -> Void) {
+        outLock.lock(); out.append((liveEpoch, f)); outLock.unlock()
+        DispatchQueue.main.async { self.flush() }
+    }
+
+    /// 主线程：把攒着的结果按顺序交出去，过期的扔掉
+    private func flush() {
+        outLock.lock(); let got = out; out = []; outLock.unlock()
+        for (e, f) in got where e == epoch { f(self) }
+    }
+
+    // MARK: 麦克风
+    /// 耳机模式开/关：开着时麦克风常开待命
+    func standby(_ on: Bool) {
+        if on == standingBy { return }
+        standingBy = on
+        if on {
+            AVAudioSession.sharedInstance().requestRecordPermission { ok in
+                DispatchQueue.main.async {
+                    guard ok, self.standingBy, !self.engine.isRunning else { return }
+                    self.openMic()
+                }
+            }
+        } else if !running {
+            teardown()
         }
     }
+
+    @discardableResult
+    private func openMic() -> Bool {
+        do {
+            let s = AVAudioSession.sharedInstance()
+            if standingBy {
+                // 耳机模式：能放能录，用蓝牙耳机的麦克风
+                try s.setCategory(.playAndRecord, mode: .default, options: [.allowBluetooth, .defaultToSpeaker])
+            } else {
+                try s.setCategory(.record, mode: .default, options: .duckOthers)
+            }
+            try s.setActive(true, options: .notifyOthersOnDeactivation)
+            let input = engine.inputNode
+            let inFormat = input.outputFormat(forBus: 0)
+            guard inFormat.sampleRate > 0, inFormat.channelCount > 0,
+                  let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
+                error = "麦克风现在用不了，可能被别的 App 占着"
+                return false
+            }
+            input.removeTap(onBus: 0)
+            input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buf, _ in
+                self?.convert(buf, with: converter)
+            }
+            engine.prepare()
+            try engine.start()
+        } catch {
+            engine.inputNode.removeTap(onBus: 0)
+            self.error = "麦克风打不开：\(error.localizedDescription)"
+            return false
+        }
+        return true
+    }
+
+    private func teardown() {
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// 界面马上回到平时的样子；耳机模式时麦克风留着待命
+    private func closeMic() {
+        running = false
+        meter.level = 0
+        UIApplication.shared.isIdleTimerDisabled = false
+        if !standingBy { teardown() }
+    }
+
+    /// 录音线程里：转成 16kHz，交给识别队列
+    private func convert(_ buf: AVAudioPCMBuffer, with converter: AVAudioConverter) {
+        let ratio = outFormat.sampleRate / buf.format.sampleRate
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * ratio) + 64
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else { return }
+        var given = false
+        var err: NSError?
+        let status = converter.convert(to: pcm, error: &err) { _, st in
+            if given { st.pointee = .noDataNow; return nil }
+            given = true
+            st.pointee = .haveData
+            return buf
+        }
+        guard status != .error, pcm.frameLength > 0, let ch = pcm.floatChannelData else { return }
+        let x = Array(UnsafeBufferPointer(start: ch[0], count: Int(pcm.frameLength)))
+        var acc: Float = 0
+        for v in x { acc += v * v }
+        let lv = min(1, Double((acc / Float(x.count)).squareRoot()) * 8)
+        DispatchQueue.main.async { if self.running { self.meter.level = lv } }   // 一秒约 10 次
+        queue.async {
+            guard self.listening else { return }
+            self.tiny.feed(x)
+        }
+    }
+}
+
+/// 音量（0~1）。只有声波条和灵动岛看它：一秒变 10 次，整个页面不跟着重画（省电、不卡）
+final class LevelMeter: ObservableObject {
+    @Published var level: Double = 0
 }

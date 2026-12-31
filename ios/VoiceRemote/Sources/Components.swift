@@ -59,7 +59,7 @@ struct PressScale: ButtonStyle {
 /// 说话时的声波：跟着音量跳。
 /// 省电：不再每秒刷新 30 次，只在音量变化时（一秒 10 次）动；没在听就完全静止
 struct WaveBars: View {
-    var meter: LevelMeter?          // 电脑识别时有音量；手机识别时没有，用慢速的起伏代替
+    var meter: LevelMeter?          // 没有音量时用慢速的起伏代替
     var active: Bool
 
     var body: some View {
