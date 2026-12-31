@@ -24,6 +24,7 @@ final class TinyEngine {
     private var part = ""                     // 还会变的字
     private var settledAt: Double?            // 字全部定下来、后面没有新字的时刻（它判断这句话说完了）
     private var shown = ""
+    private var hasText = false               // 这一段已经出过字了
 
     deinit {
         tinyasr_session_free(session)
@@ -44,7 +45,7 @@ final class TinyEngine {
 
     /// 开始听。返回 nil 是成功，否则是原因
     func begin() -> String? {
-        pending = []; hist = []; levels = []
+        pending = []; hist = []; levels = []; quiet = 0
         return fresh()
     }
 
@@ -80,7 +81,7 @@ final class TinyEngine {
         tinyasr_session_free(session)
         var err = [CChar](repeating: 0, count: 512)
         session = tinyasr_session_new(models, "zh-Hans", nil, 1, 0, &err, err.count)
-        length = 0; committed = ""; part = ""; shown = ""; settledAt = nil
+        length = 0; committed = ""; part = ""; shown = ""; settledAt = nil; hasText = false
         return session == nil ? (models == nil ? "识别模型没加载好" : String(cString: err)) : nil
     }
 
@@ -91,6 +92,9 @@ final class TinyEngine {
         push(b)
 
         let has = !text.isEmpty
+        // 刚出第一个字 = 刚开口：开口前安静了多久不算数，不然第一个字还没说全就被当成一句说完（会蹦出没说过的话）
+        if has, !hasText { quiet = min(quiet, 0.2) }
+        hasText = has
         if has, quiet >= silence - 0.01 {
             nextSentence()                                     // 安静够久了
         } else if let at = settledAt, length - at >= max(0.3, silence - 0.5) {
