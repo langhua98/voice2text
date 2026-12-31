@@ -1,5 +1,4 @@
 import AVFoundation
-import Speech
 import SwiftUI
 
 // 大字说话：和听障朋友面对面交流
@@ -21,138 +20,226 @@ struct Msg: Identifiable, Codable, Equatable {
     var t = Date()
 }
 
-// MARK: - 听：手机自己识别，停顿 1.2 秒算一句
+// MARK: - 听：麦克风的声音转成 16kHz，交给 TinyASR 在手机上识别，不联网。停顿 1.2 秒算一句
+// 断句和出字在 TinyEngine.swift 里，和「语音输入」App 共用同一份
 final class Listener: ObservableObject {
     @Published var running = false
     @Published var partial = ""
+    @Published var sure = 0            // partial 里前面几个字比较确定，后面的还会变，显示淡一点
     @Published var error: String?
     @Published var level: Double = 0
     var onSentence: ((String) -> Void)?
 
-    private let engine = AVAudioEngine()
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
-    private var task: SFSpeechRecognitionTask?
-    private var silence: DispatchWorkItem?
-    private var gen = 0
-    private let lock = NSLock()
-    private var _request: SFSpeechAudioBufferRecognitionRequest?
-    private var request: SFSpeechAudioBufferRecognitionRequest? {
-        get { lock.lock(); defer { lock.unlock() }; return _request }
-        set { lock.lock(); _request = newValue; lock.unlock() }
+    private var engine: AVAudioEngine?         // 每次开麦克风都换新的：旧的会记着以前的麦克风格式，声音进不来
+    private var watch: Timer?                  // 看着麦克风，没声音进来就重开
+    private var lastSound = Date()             // 上次收到声音的时间
+    private var retries = 0                    // 连着重开了几次
+    private let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(TinyEngine.sampleRate),
+                                          channels: 1, interleaved: false)!
+    private let queue = DispatchQueue(label: "tinyasr", qos: .userInitiated)   // 识别都在这里，不占主线程
+    private let tiny = TinyEngine()    // 只在 queue 里用
+    private var listening = false      // 只在 queue 里读写：false 时收到的声音不识别
+
+    init() {
+        tiny.silence = 1.2
+        tiny.settle = 0.9                  // 还在出字就不切：吵的时候一句话不会被切碎
+        tiny.beam = 4                      // 用它最仔细的一档
+        tiny.tidy = true                   // 说完以后凭空多出来的字删掉，句尾的逗号改成句号
+        tiny.onDraft = { [weak self] t, n in self?.deliver { $0.partial = t; $0.sure = n } }
+        tiny.onFinal = { [weak self] t in self?.deliver { $0.partial = ""; $0.onSentence?(t) } }
+        queue.async { _ = self.loadModel() }   // 打开 App 就先加载好，第一次说话不用等
+
+        let nc = NotificationCenter.default
+        // 来电话、别的 App 抢了麦克风、切到后台：停下，已经说的字留着，按钮变回「开始说话」
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            self?.stop()
+        }
+        // 连上或断开耳机时系统会把麦克风停掉：重开，接着听（不能在通知里直接换掉它，会卡死，所以晚一步）
+        nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] n in
+            let from = n.object as? AVAudioEngine
+            DispatchQueue.main.async {
+                guard let self, let e = self.engine, e === from, !e.isRunning else { return }
+                self.reopen()
+            }
+        }
     }
 
     func toggle() { running ? stop() : start() }
 
+    /// 对方刚打的字：你接话多半会提到里面的人名、词，识别时优先认成这些。
+    /// 识别库只认三个字以上的词，最多 32 个，所以把句子切成三个字一组，留最新的
+    func expect(_ texts: [String]) {
+        var words: [String] = []
+        for t in texts {
+            for part in t.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) where part.count >= 3 {
+                let c = Array(part)
+                for i in 0...(c.count - 3) { words.append(String(c[i..<i + 3])) }
+            }
+        }
+        let s = words.suffix(32).joined(separator: " ")
+        queue.async { self.tiny.context = s }
+    }
+
     func start() {
         guard !running else { return }
-        SFSpeechRecognizer.requestAuthorization { st in
+        AVAudioSession.sharedInstance().requestRecordPermission { ok in
             DispatchQueue.main.async {
-                guard st == .authorized else {
-                    self.error = "请到 设置 → 大字说话，打开「语音识别」"
-                    return
-                }
-                AVAudioSession.sharedInstance().requestRecordPermission { ok in
-                    DispatchQueue.main.async {
-                        if ok { self.begin() } else { self.error = "请到 设置 → 大字说话，打开「麦克风」" }
-                    }
-                }
+                guard ok else { self.error = "请到 设置 → 大字说话，打开「麦克风」"; return }
+                guard !self.running else { return }
+                self.begin()
             }
         }
     }
 
     private func begin() {
-        guard recognizer?.isAvailable == true else {
-            error = "语音识别现在用不了，检查一下网络"
-            return
-        }
-        let s = AVAudioSession.sharedInstance()
-        do {
-            try s.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
-            try s.setActive(true, options: .notifyOthersOnDeactivation)
-            let input = engine.inputNode
-            let fmt = input.outputFormat(forBus: 0)
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in
-                guard let self else { return }
-                self.request?.append(buf)
-                if let ch = buf.floatChannelData?[0] {
-                    let n = Int(buf.frameLength)
-                    var sum: Float = 0
-                    for i in stride(from: 0, to: n, by: 4) { sum += ch[i] * ch[i] }
-                    let rms = sqrt(sum / Float(max(1, n / 4)))
-                    DispatchQueue.main.async { self.level = min(1, Double(rms) * 12) }
-                }
-            }
-            engine.prepare()
-            try engine.start()
-            running = true
-            error = nil
-            UIApplication.shared.isIdleTimerDisabled = true
-            newTask()
-        } catch {
-            self.error = "麦克风打不开：\(error.localizedDescription)"
-            stop()
-        }
-    }
-
-    private func newTask() {
-        task?.cancel()
-        gen += 1
-        let g = gen
-        let r = SFSpeechAudioBufferRecognitionRequest()
-        r.shouldReportPartialResults = true
-        r.addsPunctuation = true
-        request = r
-        task = recognizer?.recognitionTask(with: r) { [weak self] res, err in
-            DispatchQueue.main.async {
-                guard let self, g == self.gen else { return }
-                if let res {
-                    self.partial = res.bestTranscription.formattedString
-                    self.armSilence()
-                    if res.isFinal { self.commit(); return }
-                }
-                if err != nil {
-                    // 没听到声音 / 网络断了：稍等再接着听，别一直狂试
-                    let empty = self.partial.isEmpty
-                    self.commit(restart: false)
-                    if self.running {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + (empty ? 0.6 : 0)) {
-                            if self.running && self.gen == g + 1 { self.newTask() }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func armSilence() {
-        silence?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.commit() }
-        silence = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: w)
-    }
-
-    /// 这一句说完了：交出去，再开一句
-    private func commit(restart: Bool = true) {
-        silence?.cancel()
-        let t = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        retries = 0
+        if let why = openMic() { error = why; return }
+        running = true
+        error = nil
         partial = ""
-        if !t.isEmpty { onSentence?(t) }
-        if restart && running { newTask() } else { gen += 1 }
+        UIApplication.shared.isIdleTimerDisabled = true
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, self.running, Date().timeIntervalSince(self.lastSound) > 2 else { return }
+            self.reopen()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        watch = t
+        queue.async {
+            if let why = self.loadModel() ?? self.tiny.begin() {
+                DispatchQueue.main.async {
+                    self.stop()
+                    self.error = "识别没启动：" + why
+                }
+                return
+            }
+            self.listening = true
+        }
     }
 
+    /// 开麦克风。返回 nil 是成功，否则是原因。
+    /// 顺序不能乱：先告诉系统要录音，再去拿麦克风，不然可能拿到一个没声音的
+    private func openMic() -> String? {
+        let s = AVAudioSession.sharedInstance()
+        var why = "麦克风现在用不了，可能被别的 App 占着"
+        do {
+            try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
+            try s.setActive(true, options: .notifyOthersOnDeactivation)
+            let e = AVAudioEngine()
+            engine = e
+            let input = e.inputNode
+            let inFormat = input.outputFormat(forBus: 0)
+            if inFormat.sampleRate > 0, inFormat.channelCount > 0,
+               let converter = AVAudioConverter(from: inFormat, to: outFormat) {
+                input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buf, _ in
+                    self?.convert(buf, with: converter)
+                }
+                e.prepare()
+                try e.start()
+                lastSound = Date()
+                return nil
+            }
+        } catch {
+            why = "麦克风打不开：\(error.localizedDescription)"
+        }
+        closeMic()
+        try? s.setActive(false, options: .notifyOthersOnDeactivation)
+        return why
+    }
+
+    private func closeMic() {
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+        engine = nil
+    }
+
+    /// 正在听，可是没声音进来了：重开麦克风，正在说的这句不丢。连着三次都不行就停下，说清楚
+    private func reopen() {
+        guard running else { return }
+        retries += 1
+        closeMic()
+        let why: String? = retries > 3 ? "麦克风没有声音进来，点一下重新开始" : openMic()
+        if let why {
+            stop()
+            error = why
+        }
+    }
+
+    /// 停止；正在说的这句收尾、交出去之后才返回（后面可能马上要念字）
     func stop() {
-        commit(restart: false)
+        guard running else { return }
         running = false
         level = 0
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        request?.endAudio()
-        request = nil
-        task?.cancel()
-        task = nil
+        watch?.invalidate()
+        watch = nil
+        closeMic()
+        queue.sync {
+            self.listening = false
+            self.tiny.finish()
+        }
+        flush()
+        partial = ""
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    /// 只在 queue 里。返回 nil 是成功，否则是原因
+    private func loadModel() -> String? {
+        guard !tiny.isLoaded else { return nil }
+        guard let m = Bundle.main.path(forResource: "zh", ofType: "tzf"),
+              let v = Bundle.main.path(forResource: "silero_vad", ofType: "onnx") else {
+            return "安装包里没有识别模型"
+        }
+        var cores: Int32 = 2               // 只用性能核：大小核混着用反而慢
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nil, 0) != 0 { cores = 2 }
+        return tiny.load(model: m, vad: v, threads: Int(min(4, cores))).map { "模型加载失败，" + $0 }
+    }
+
+    // 结果按顺序交给主线程
+    private let outLock = NSLock()
+    private var out: [(Listener) -> Void] = []
+
+    /// 在 queue 里调用
+    private func deliver(_ f: @escaping (Listener) -> Void) {
+        outLock.lock(); out.append(f); outLock.unlock()
+        DispatchQueue.main.async { self.flush() }
+    }
+
+    private func flush() {
+        outLock.lock(); let got = out; out = []; outLock.unlock()
+        for f in got { f(self) }
+    }
+
+    /// 录音线程里：转成 16kHz，交给识别队列
+    private func convert(_ buf: AVAudioPCMBuffer, with converter: AVAudioConverter) {
+        let ratio = outFormat.sampleRate / buf.format.sampleRate
+        let cap = AVAudioFrameCount(Double(buf.frameLength) * ratio) + 64
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: cap) else { return }
+        var given = false
+        var err: NSError?
+        let status = converter.convert(to: pcm, error: &err) { _, st in
+            if given { st.pointee = .noDataNow; return nil }
+            given = true
+            st.pointee = .haveData
+            return buf
+        }
+        guard status != .error, pcm.frameLength > 0, let ch = pcm.floatChannelData else { return }
+        let x = Array(UnsafeBufferPointer(start: ch[0], count: Int(pcm.frameLength)))
+        var acc: Float = 0
+        for v in x { acc += v * v }
+        let lv = min(1, Double((acc / Float(x.count)).squareRoot()) * 12)
+        DispatchQueue.main.async {
+            guard self.running else { return }
+            self.level = lv
+            self.lastSound = Date()
+            self.retries = 0
+        }
+        queue.async {
+            guard self.listening else { return }
+            self.tiny.feed(x)
+        }
     }
 }
 
@@ -179,6 +266,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
         DispatchQueue.main.async {
+            guard !s.isSpeaking else { return }   // 后面还排着别的要念：全念完才接着听，不然会把自己念的听进去
             self.speaking = false
             self.onDone?()
         }
@@ -190,6 +278,33 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 }
 
 // MARK: - 界面
+/// 颜色：近黑的底、干净的白字，只有能点的主按钮是蓝色。大字最亮，别的都退到后面
+private enum Ink {
+    static let back = Color(white: 0.05)
+    static let panel = Color(white: 0.13)              // 框、输入框、上面的小按钮
+    static let text = Color(white: 0.95)
+    static let old = Color(white: 0.62)                // 说过的话
+    static let draft = Color(white: 0.56)              // 还没确定的字
+    static let quiet = Color(white: 0.80)              // 上面小按钮的字
+    static let blue = Color(red: 0.17, green: 0.40, blue: 0.85)
+    static let wave = Color(red: 0.42, green: 0.64, blue: 1)       // 正在听时跳动的竖条
+}
+
+/// 跟着说话声跳的几根竖条
+private struct LevelBars: View {
+    var level: Double
+    private let weight = [0.55, 0.85, 1, 0.75, 0.5]
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<5, id: \.self) { i in
+                Capsule().frame(width: 5, height: 8 + 28 * min(1, level * 1.4) * weight[i])
+            }
+        }
+        .frame(width: 44, height: 38)
+        .animation(.easeOut(duration: 0.12), value: level)
+    }
+}
+
 struct ContentView: View {
     @StateObject private var listener = Listener()
     @StateObject private var speaker = Speaker()
@@ -202,25 +317,30 @@ struct ContentView: View {
     @State private var confirmClear = false
     @State private var resumeAfterSpeak = false
     @FocusState private var typing: Bool
+    @Environment(\.verticalSizeClass) private var vSize
 
-    private let speechColor = Color.white
-    private let typedColor = Color(red: 1, green: 0.84, blue: 0.3)
-    private let liveColor = Color(red: 0.45, green: 0.75, blue: 1)
+    private var wide: Bool { vSize == .compact }          // 手机横着拿：高度不够，下面两样排成一行，多留地方给字
+    private var empty: Bool { msgs.isEmpty && listener.partial.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
             conversation
+                .overlay { if empty { welcome } }
                 .rotationEffect(.degrees(flipped ? 180 : 0))
                 .animation(.easeInOut(duration: 0.3), value: flipped)
-            if let e = listener.error {
-                Text(e).font(.system(size: 17, weight: .medium)).foregroundStyle(.orange)
-                    .padding(.horizontal, 16).padding(.vertical, 6)
+                .mask(fade)
+            if let e = listener.error { errorBar(e) }
+            let bottom = wide ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 10)) : AnyLayout(VStackLayout(spacing: 10))
+            bottom {
+                inputBar
+                micButton.frame(maxWidth: wide ? 250 : .infinity)
             }
-            inputBar
-            micButton
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Ink.back.ignoresSafeArea())
         .onAppear {
             msgs = (try? JSONDecoder().decode([Msg].self, from: Data(stored.utf8))) ?? []
             listener.onSentence = { t in add(Msg(text: t, typed: false)) }
@@ -228,82 +348,150 @@ struct ContentView: View {
                 if resumeAfterSpeak { resumeAfterSpeak = false; listener.start() }
             }
         }
+        .onChange(of: msgs) { all in listener.expect(all.filter(\.typed).suffix(3).map(\.text)) }
         .confirmationDialog("清空所有对话？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空", role: .destructive) { msgs = []; save() }
             Button("取消", role: .cancel) {}
         }
     }
 
+    // MARK: 上面一排
     private var topBar: some View {
         HStack(spacing: 10) {
-            barButton("textformat.size.smaller", "字小一点") { size = max(24, size - 6) }
-            barButton("textformat.size.larger", "字大一点") { size = min(110, size + 6) }
+            HStack(spacing: 0) {
+                sizeButton("字小一点", 17, off: size <= 24) { size = max(24, size - 6) }
+                Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 22)
+                sizeButton("字大一点", 27, off: size >= 110) { size = min(110, size + 6) }
+            }
+            .background(Capsule().fill(Ink.panel))
             Spacer()
-            barButton(flipped ? "arrow.uturn.backward" : "arrow.up.arrow.down", flipped ? "转回来" : "转给对方") { flipped.toggle() }
-            barButton(speakTyped ? "speaker.wave.2.fill" : "speaker.slash.fill", speakTyped ? "念出打的字" : "不念") { speakTyped.toggle() }
-            barButton("trash", "清空") { confirmClear = true }
+            Button { flipped.toggle() } label: {
+                Label(flipped ? "转回来" : "转给对方", systemImage: flipped ? "arrow.uturn.backward" : "arrow.up.arrow.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(flipped ? Color.black : Ink.quiet)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .background(Capsule().fill(flipped ? Ink.text : Ink.panel))
+            }
+            Menu {
+                Toggle(isOn: $speakTyped) { Label("念出对方打的字", systemImage: "speaker.wave.2") }
+                Button(role: .destructive) { confirmClear = true } label: { Label("清空对话", systemImage: "trash") }
+                    .disabled(msgs.isEmpty)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(Ink.quiet)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(Ink.panel))
+            }
+            .accessibilityLabel("更多")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }
 
-    private func barButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+    private func sizeButton(_ label: String, _ font: CGFloat, off: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(Circle().fill(Color.white.opacity(0.12)))
+            Text("字")
+                .font(.system(size: font, weight: .bold))
+                .foregroundStyle(Ink.quiet.opacity(off ? 0.35 : 1))
+                .frame(width: 56, height: 46)
+                .contentShape(Rectangle())
         }
+        .disabled(off)
         .accessibilityLabel(label)
+    }
+
+    // MARK: 大字
+    /// 上下两头淡出，字滚到边上不会被硬切一刀
+    private var fade: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 14)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
+        }
     }
 
     private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: size * 0.45) {
-                    if msgs.isEmpty && listener.partial.isEmpty {
-                        Text("点下面的麦克风说话，\n说的话会用大字显示在这里。\n\n对方可以在输入框打字回你。")
-                            .font(.system(size: 26, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.45))
-                            .padding(.top, 40)
-                    }
+                LazyVStack(alignment: .leading, spacing: size * 0.5) {
                     ForEach(Array(msgs.enumerated()), id: \.element.id) { i, m in
                         let last = i == msgs.count - 1 && listener.partial.isEmpty
                         row(m, last: last)
                     }
                     if !listener.partial.isEmpty {
-                        Text(listener.partial)
+                        (Text(String(listener.partial.prefix(listener.sure))).foregroundColor(Ink.text)
+                            + Text(String(listener.partial.dropFirst(listener.sure))).foregroundColor(Ink.draft))
                             .font(.system(size: size, weight: .bold))
-                            .foregroundStyle(liveColor)
+                            .lineSpacing(size * 0.16)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
                             .textSelection(.enabled)
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
             }
             .onChange(of: msgs.count) { _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             .onChange(of: listener.partial) { _ in proxy.scrollTo("end", anchor: .bottom) }
             .onChange(of: size) { _ in proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: typing) { _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }
     }
 
-    /// 最新一句最大最亮；旧的小一点、暗一点
+    /// 还没有对话时：告诉两个人怎么用
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            Text(listener.running ? "正在听，请说话" : "说话，变成大字")
+                .font(.system(size: 36, weight: .heavy))
+                .foregroundStyle(Ink.text)
+            if !wide {
+                hint("mic.fill", "点下面的蓝按钮说话，字会显示在这里")
+                hint("keyboard", "对方在输入框打字回你，手机会念出来")
+                hint("arrow.up.arrow.down", "点「转给对方」，字倒过来给对面看")
+            }
+        }
+        .padding(.horizontal, 26)
+        .frame(maxWidth: 520, alignment: .leading)
+        .allowsHitTesting(false)
+    }
+
+    private func hint(_ icon: String, _ text: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(Ink.text)
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(Ink.panel))
+            Text(text)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Ink.quiet)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 最新一句最大最亮；旧的小一点、暗一点。对方打的字放在灰框里，一眼分得清是谁的话
     private func row(_ m: Msg, last: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
             if m.typed {
                 Label("对方打字", systemImage: "keyboard")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(typedColor.opacity(0.8))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Ink.old)
             }
             Text(m.text)
-                .font(.system(size: last ? size : size * 0.72, weight: last ? .bold : .semibold))
-                .foregroundStyle((m.typed ? typedColor : speechColor).opacity(last ? 1 : 0.6))
+                .font(.system(size: last ? size : size * 0.62, weight: last ? .bold : .medium))
+                .lineSpacing((last ? size : size * 0.62) * 0.16)
+                .foregroundStyle(last ? Ink.text : Ink.old)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
+        }
+        .padding(.horizontal, m.typed ? 16 : 4)
+        .padding(.vertical, m.typed ? 16 : 0)
+        .background {
+            if m.typed { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Ink.panel) }
         }
         .contextMenu {
             Button { UIPasteboard.general.string = m.text } label: { Label("复制", systemImage: "doc.on.doc") }
@@ -312,25 +500,42 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 下面
+    private func errorBar(_ e: String) -> some View {
+        Label(e, systemImage: "exclamationmark.triangle.fill")
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(Ink.text)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Ink.panel))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+    }
+
     private var inputBar: some View {
-        HStack(spacing: 10) {
-            TextField("对方在这里打字…", text: $input, axis: .vertical)
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("", text: $input, prompt: Text("对方在这里打字…").foregroundColor(Ink.old), axis: .vertical)
                 .font(.system(size: 24, weight: .medium))
                 .foregroundStyle(.white)
+                .tint(Ink.wave)
                 .lineLimit(1...4)
                 .focused($typing)
                 .submitLabel(.send)
                 .onSubmit(sendTyped)
-                .padding(.horizontal, 16)
+                .onChange(of: input) { t in if t.hasSuffix("\n") { sendTyped() } }     // 多行输入框里按「发送」只会换行，所以自己发
+                .padding(.horizontal, 18)
                 .padding(.vertical, 12)
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.1)))
+                .frame(minHeight: 56)
+                .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Ink.panel))
+                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Ink.wave.opacity(typing ? 0.8 : 0), lineWidth: 1.5))
             if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button(action: sendTyped) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(.black)
+                        .foregroundStyle(.white)
                         .frame(width: 56, height: 56)
-                        .background(Circle().fill(typedColor))
+                        .background(Circle().fill(Ink.blue))
                 }
                 .accessibilityLabel("显示出来")
             } else if typing {
@@ -339,45 +544,42 @@ struct ContentView: View {
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 56, height: 56)
-                        .background(Circle().fill(Color.white.opacity(0.12)))
+                        .background(Circle().fill(Ink.panel))
                 }
                 .accessibilityLabel("收起键盘")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
     }
 
     private var micButton: some View {
-        Button {
+        let small = typing || wide
+        return Button {
             typing = false
             listener.error = nil
             listener.toggle()
         } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    if listener.running {
-                        Circle().fill(Color.white.opacity(0.25))
-                            .frame(width: 44 + 26 * listener.level, height: 44 + 26 * listener.level)
-                            .animation(.easeOut(duration: 0.1), value: listener.level)
-                    }
-                    Image(systemName: listener.running ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 30, weight: .bold))
+            HStack(spacing: 12) {
+                if listener.running {
+                    LevelBars(level: listener.level).foregroundStyle(Ink.wave)
+                } else {
+                    Image(systemName: speaker.speaking ? "speaker.wave.2.fill" : "mic.fill")
+                        .font(.system(size: small ? 22 : 27, weight: .bold))
+                        .frame(width: 44)
                 }
-                .frame(width: 70, height: 56)
-                Text(listener.running ? "正在听… 点一下停" : speaker.speaking ? "正在念…" : "点一下开始说话")
-                    .font(.system(size: 26, weight: .bold))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(listener.running ? "正在听" : speaker.speaking ? "正在念" : "点一下说话")
+                        .font(.system(size: small ? 20 : 24, weight: .bold))
+                    if listener.running && !small {
+                        Text("点一下停").font(.system(size: 14, weight: .medium)).foregroundStyle(Ink.old)
+                    }
+                }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(Ink.text)
             .frame(maxWidth: .infinity)
-            .frame(height: typing ? 64 : 96)
-            .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(listener.running ? Color(red: 0.9, green: 0.22, blue: 0.2) : Color(red: 0.2, green: 0.45, blue: 0.95))
-            )
+            .frame(height: small ? 56 : 76)
+            .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(listener.running ? Ink.panel : Ink.blue))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .animation(.easeInOut(duration: 0.2), value: listener.running)
         .accessibilityLabel(listener.running ? "停止说话" : "开始说话")
     }
 
