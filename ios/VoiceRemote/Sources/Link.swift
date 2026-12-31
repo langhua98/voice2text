@@ -470,14 +470,12 @@ final class Link: ObservableObject {
         }
     }
 
-    /// 解析 S P/F/C/E
+    /// 解析电脑发来的 S 开头的消息
     private func handleServer(_ line: String) {
         let body = line.dropFirst(2)
         guard let kind = body.first else { return }
         let rest = body.dropFirst().drop(while: { $0 == " " })
         switch kind {
-        case "P":
-            onMessage(.partial(Link.unescape(String(rest))))
         case "E":
             onMessage(.error(Link.unescape(String(rest))))
         case "W", "X", "R":
