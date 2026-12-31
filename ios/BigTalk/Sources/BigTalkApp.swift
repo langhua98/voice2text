@@ -41,6 +41,7 @@ final class Listener: ObservableObject {
 
     init() {
         tiny.silence = 1.2
+        tiny.beam = 4                      // 用它最仔细的一档
         tiny.onPartial = { [weak self] t in self?.deliver { $0.partial = t } }
         tiny.onFinal = { [weak self] t in self?.deliver { $0.partial = ""; $0.onSentence?(t) } }
         queue.async { _ = self.loadModel() }   // 打开 App 就先加载好，第一次说话不用等
@@ -63,6 +64,20 @@ final class Listener: ObservableObject {
     }
 
     func toggle() { running ? stop() : start() }
+
+    /// 对方刚打的字：你接话多半会提到里面的人名、词，识别时优先认成这些。
+    /// 识别库只认三个字以上的词，最多 32 个，所以把句子切成三个字一组，留最新的
+    func expect(_ texts: [String]) {
+        var words: [String] = []
+        for t in texts {
+            for part in t.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) where part.count >= 3 {
+                let c = Array(part)
+                for i in 0...(c.count - 3) { words.append(String(c[i..<i + 3])) }
+            }
+        }
+        let s = words.suffix(32).joined(separator: " ")
+        queue.async { self.tiny.context = s }
+    }
 
     func start() {
         guard !running else { return }
@@ -298,6 +313,7 @@ struct ContentView: View {
                 if resumeAfterSpeak { resumeAfterSpeak = false; listener.start() }
             }
         }
+        .onChange(of: msgs) { all in listener.expect(all.filter(\.typed).suffix(3).map(\.text)) }
         .confirmationDialog("清空所有对话？", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("清空", role: .destructive) { msgs = []; save() }
             Button("取消", role: .cancel) {}

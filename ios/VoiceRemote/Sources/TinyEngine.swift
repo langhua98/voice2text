@@ -10,6 +10,13 @@ final class TinyEngine {
     static let block = 1600                   // 一次喂 0.1 秒
 
     var silence = 1.0                         // 停顿多少秒算一句话说完
+    var beam: UInt32 = 1                      // 重认整句时同时比较几种可能：1 最快，4 更仔细；下一段开始生效
+    var context = "" {                        // 可能会说到的词，空格隔开（三个字以上的才算）：优先认成这些
+        didSet {
+            guard context != oldValue, session != nil else { return }
+            tinyasr_session_set_context(session, nil, context.isEmpty ? nil : context, nil, 0)
+        }
+    }
     var onPartial: (String) -> Void = { _ in }
     var onFinal: (String) -> Void = { _ in }
 
@@ -80,7 +87,8 @@ final class TinyEngine {
     private func fresh() -> String? {
         tinyasr_session_free(session)
         var err = [CChar](repeating: 0, count: 512)
-        session = tinyasr_session_new(models, "zh-Hans", nil, 1, 0, &err, err.count)
+        session = tinyasr_session_new(models, "zh-Hans", nil, beam, 0, &err, err.count)
+        if !context.isEmpty { tinyasr_session_set_context(session, nil, context, nil, 0) }
         length = 0; committed = ""; part = ""; shown = ""; settledAt = nil; hasText = false
         return session == nil ? (models == nil ? "识别模型没加载好" : String(cString: err)) : nil
     }
