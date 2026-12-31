@@ -28,7 +28,9 @@ jobs:
           xcrun simctl install $UDID "$APP"; mkdir shots
           shot() { n=$1; shift; to 30 xcrun simctl terminate $UDID $B 2>/dev/null || true; to 60 xcrun simctl launch $UDID $B "$@" || true; sleep 5; to 30 xcrun simctl io $UDID screenshot shots/$n.png || true; }
           M="S你好，好久不见！|T最近还好吗？|S我挺好的，刚搬了新家。|T恭喜！新家在哪里？"
+          shot 0-warm; sleep 20
           shot 1-empty
+          shot 1-listen -demoRun YES
           shot 2-chat -demoMsgs "$M"
           shot 3-live -demoMsgs "$M" -demoRun YES -demoLive "在公园旁边，周末过来一起吃饭" -demoSure 9
           shot 4-flip -demoMsgs "$M" -demoFlip YES
