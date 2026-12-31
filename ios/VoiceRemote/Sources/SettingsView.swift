@@ -69,28 +69,17 @@ extension ContentView {
 
                     // ---- 识别 ----
                     Section {
-                        Picker("识别方式", selection: $engine) {
-                            Text("电脑识别").tag("pc")
-                            Text("手机识别").tag("phone")
-                        }
-                        .pickerStyle(.segmented)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets())
-                        if !usePC {
-                            Toggle(isOn: $realtime) { setRow("边说边出字", "text.cursor", .blue) }
-                            Toggle(isOn: $onDevice) { setRow("离线识别", "iphone", .indigo) }
-                                .disabled(!speech.onDeviceSupported)
-                            Picker(selection: $silence) {
-                                Text("0.6 秒").tag(0.6)
-                                Text("1 秒").tag(1.0)
-                                Text("1.5 秒").tag(1.5)
-                                Text("2 秒").tag(2.0)
-                            } label: { setRow("停顿多久算一句", "timer", .orange) }
-                        }
+                        Toggle(isOn: $realtime) { setRow("边说边出字", "text.cursor", .blue) }
+                        Picker(selection: $silence) {
+                            Text("0.6 秒").tag(0.6)
+                            Text("1 秒").tag(1.0)
+                            Text("1.5 秒").tag(1.5)
+                            Text("2 秒").tag(2.0)
+                        } label: { setRow("停顿多久算一句", "timer", .orange) }
                     } header: {
                         Text("识别")
                     } footer: {
-                        Text(usePC ? "电脑识别更准，还会用 AI 纠错。" : "手机识别没有 AI 纠错，电脑不在身边时用。")
+                        Text("在手机上识别（TinyASR），不用联网。")
                     }
 
                     // ---- 说话 ----

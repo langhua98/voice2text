@@ -18,8 +18,8 @@ struct VoiceRemoteApp: App {
 struct Line: Identifiable, Codable, Equatable {
     var id = UUID()
     var text: String
-    var sid: Int? = nil        // 电脑识别时电脑给的编号，AI 纠错按它替换
-    var fixed: Bool? = nil     // 被 AI 纠错过
+    var sid: Int? = nil        // 老记录里才有：以前电脑识别时给的编号
+    var fixed: Bool? = nil     // 老记录里才有：被 AI 纠错过
     var t: Double? = Date().timeIntervalSince1970   // 什么时候说的（老记录没有）
     var orig: String? = nil    // 纠错前的样子（点开对比用）
     var count: Int? = nil      // 连着说了几遍一样的（显示 ×2）
@@ -50,11 +50,8 @@ enum TalkState { case ready, listening, sent }
 
 struct ContentView: View {
     @StateObject var link = Link()
-    @StateObject var speech = Speech()          // 手机识别（苹果语音识别，备用）
-    @StateObject var recorder = Recorder()      // 电脑识别：只收音发给电脑
-    @AppStorage("engine") var engine = "pc"     // pc = 电脑识别（默认）；phone = 手机识别
+    @StateObject var speech = Speech()          // 收音 + 识别（TinyASR，全在手机上）
     @AppStorage("realtime") var realtime = true
-    @AppStorage("onDevice") var onDevice = true
     @AppStorage("silence") var silence = 1.0     // 停顿多少秒算一句话说完
     @AppStorage("clipSeen") var clipSeen = -1    // 这次剪贴板内容已经处理过（发过 / 关掉 / 自己复制的）
     @AppStorage("autoStyle") var autoStyle = true // 按电脑上的软件自动调整标点
@@ -71,9 +68,8 @@ struct ContentView: View {
     @Environment(\.scenePhase) var phase
 
     @State var history: [Line] = ContentView.loadHistory()
-    @State var pcCurrent = ""                   // 电脑识别时正在说的这句（S P）
     @State var serverError: String?             // 电脑发来的出错提示（S E）
-    @State var flashIDs: Set<UUID> = []         // 刚被 AI 纠错的句子，短暂高亮
+    @State var flashIDs: Set<UUID> = []         // 刚用语音改过的句子，短暂高亮
     @State var pcName = ""
     @State var targetApp = ""                   // 字会打到哪儿：电脑上的软件
     @State var targetTitle = ""                 // 窗口标题（聊天对象、网页、文件名）
@@ -207,8 +203,7 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: ListenRequest.stopNote)) { _ in
             if micRunning { haltMic() }               // 灵动岛 / 锁屏上点了「结束」：马上停
         }
-        .onReceive(recorder.meter.$level) { v in if usePC { island.update(level: v) } }
-        .onReceive(speech.meter.$level) { v in if !usePC { island.update(level: v) } }
+        .onReceive(speech.meter.$level) { v in island.update(level: v) }
         .onChange(of: currentText) { t in island.update(text: t) }
         .onChange(of: targetApp + targetTitle) { _ in island.update(target: targetLabel) }
         .onChange(of: phase) { p in
@@ -252,7 +247,6 @@ struct ContentView: View {
                 }
             } else {
                 stopMic()
-                pcCurrent = ""
                 finishTyping()
             }
         }
@@ -261,9 +255,7 @@ struct ContentView: View {
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
             if clipAvailable { checkClipboard() }
         }
-        .onChange(of: onDevice) { v in speech.preferOnDevice = v }
         .onChange(of: silence) { v in speech.silence = v }
-        .onChange(of: engine) { _ in stopMic(); pcCurrent = ""; serverError = nil; updateHeadset() }
         .onChange(of: autoStyle) { v in link.setAutoStyle(v) }
         .onChange(of: history) { h in ContentView.saveHistory(h) }
     }
@@ -272,7 +264,6 @@ struct ContentView: View {
 
     func setup() {
         if Demo.on { demoSetup(); return }   // 云端模拟器截图用，手机上不会走到
-        speech.preferOnDevice = onDevice
         speech.silence = silence
         speech.onPartial = { t in
             if UserDefaults.standard.object(forKey: "realtime") as? Bool ?? true { link.partial(t) }
@@ -283,10 +274,6 @@ struct ContentView: View {
             tailIntact = true
             markSent(t)
         }
-        // 电脑识别：声音发给电脑，电脑回识别结果
-        recorder.onStart = { serverError = nil; link.audioStart() }
-        recorder.onChunk = { pcm in link.audio(pcm) }
-        recorder.onStop = { link.audioStop() }
         link.onMessage = { m in handleServer(m) }
         // 扣下手机暂停、拿起来接着听
         flip.onFaceDown = {

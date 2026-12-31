@@ -175,8 +175,8 @@ extension ContentView {
         }
     }
 
-    /// 现在用的识别方式的音量
-    var liveMeter: LevelMeter { usePC ? recorder.meter : speech.meter }
+    /// 说话的音量
+    var liveMeter: LevelMeter { speech.meter }
 
     /// 说话板：蓝 平时（颜色慢慢流动）/ 红 在听（光晕跟着音量一亮一暗）。说完直接回到蓝色
     var talkPad: some View {
@@ -298,7 +298,7 @@ extension ContentView {
         if pressWasRunning {
             haltMic()                         // 一直听的时候轻点：马上停
         } else if held >= 0.35 {
-            stopMic()                         // 按住说话：松开马上停（说话板立刻变回蓝色，最后几个字电脑照样打出来）
+            stopMic(wait: false)              // 按住说话：松开马上停（说话板立刻变回蓝色，最后几个字照样打出来）
         }                                     // 轻点：一直听
         if pressWasRunning || held >= 0.35 {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()

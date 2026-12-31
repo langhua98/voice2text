@@ -44,9 +44,9 @@ extension ContentView {
         case "empty": history = []
         case "listen":   // 一直在听：说话板变红，输入框里是说到一半的字
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                recorder.running = true
-                recorder.meter.level = 0.55
-                pcCurrent = "下周三下午我们再碰一下"
+                speech.running = true
+                speech.meter.level = 0.55
+                speech.current = "下周三下午我们再碰一下"
             }
         default: break
         }

@@ -9,13 +9,29 @@ on:
     branches: [main]   # 只有 main 出 Release，别的分支不重复编译
     # 只有手机代码改了才编译出新安装包；电脑端的改动不用手机重装（两边版本号不一样照样能用）
     # 版本号仍是代码提交次数（大字说话是另一个 App，不算）。这里的路径要和 version.py 的 PHONE_PATHS 一致
-    paths: ["ios/VoiceRemote/**", ".github/workflows/ios.yml"]
+    paths: ["ios/VoiceRemote/**", "ios/tinyasr.sh", ".github/workflows/ios.yml"]
   workflow_dispatch:
 
 permissions:
   contents: write   # 发 Release 用
 
 jobs:
+  # 识别自测：拿一段录音走一遍 App 里的识别代码，字认错太多、断句不对就报错
+  asr:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 准备 TinyASR
+        run: bash ios/tinyasr.sh macosx
+      - name: 用录音测识别
+        working-directory: ios
+        run: |
+          T=VoiceRemote/TinyASR
+          swiftc -O -import-objc-header VoiceRemote/Sources/VoiceRemote-Bridging-Header.h -I $T/include \
+            VoiceRemote/Sources/TinyEngine.swift asr-test/main.swift -L $T/lib/macosx -ltinyasr -o $RUNNER_TEMP/asrtest
+          $RUNNER_TEMP/asrtest $T/zh.tzf $T/silero_vad.onnx asr-test/zh.wav
+
   build:
     runs-on: macos-15
     timeout-minutes: 30
@@ -30,6 +46,9 @@ jobs:
 
       - name: 版本号（代码提交次数，和电脑端一样算）
         run: echo "APP_VER=$(git rev-list --count HEAD -- . ':(exclude)ios/BigTalk')" >> $GITHUB_ENV
+
+      - name: 准备识别用的 TinyASR
+        run: bash ios/tinyasr.sh iphoneos
 
       - name: 生成 Xcode 工程
         working-directory: ${{ env.PROJ_DIR }}
