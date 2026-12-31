@@ -16,6 +16,7 @@ func cut(_ x: [Float], _ pad: Double) -> [Float] {
     return Array(x[0..<n]) + [Float](repeating: 0, count: Int(pad * 16000))
 }
 func env(_ x: [Float]) -> [Float] { x.map { $0 * gain + noise() * nz } }
+var cutLog: [String] = []
 let tiny = TinyEngine(); tiny.silence = 1.2; tiny.settle = 0.9; tiny.beam = 4
 if let why = tiny.load(model: a[1], vad: a[2], threads: 1) { print(why); exit(1) }
 var got: [String] = [], now = 0.0, draftTime = 0.0, showTime = 0.0, last = (0, 0), flick = 0
@@ -45,16 +46,15 @@ if mode == "short" {
         for on in [false, true] { let q = res[on]!; print("短话\t\(cond)\t\(v)\t说完等\(pad)秒\t\(on ? "新" : "旧")\t不对 \(q.0)/\(refs.count)\t逗号收尾 \(q.1)\t\(q.2.joined(separator: " "))") }
     } }
 } else {
-    // 真人录音：同一段新旧各听一遍，看新的有没有把真说的字删掉
+    // 真人录音：直接记下每一处删了什么（方括号里是删掉的）
+    tiny.tidy = true
     for pad in [0.0, 0.3, 2.0] {
-        var cutN = 0, n = 0, list: [String] = []
-        for i in stride(from: Int(a[6])!, to: 160, by: 8) {
-            var o: [String] = []
-            for on in [false, true] { tiny.tidy = on; seed = UInt64(100 + i); o.append(plain(listen(env(cut(wav("\(i)"), pad))).joined())) }
-            n += 1
-            if o[0] != o[1] { cutN += 1; list.append("原话尾\(plain(refs[i]).suffix(6)) 旧\(o[0].suffix(8)) 新\(o[1].suffix(8))") }
+        var n = 0, list: [String] = []
+        for i in stride(from: Int(a[6])!, to: 160, by: 4) {
+            cutLog = []; seed = UInt64(100 + i); _ = listen(env(cut(wav("\(i)"), pad))); n += 1
+            if let c = cutLog.last { list.append("原话尾\(plain(refs[i]).suffix(6)) 听成\(c)") }
         }
-        print("真人\t\(cond)\t说完等\(pad)秒\t新旧不一样 \(cutN)/\(n)\t\(list.joined(separator: " ； "))")
+        print("真人\t\(cond)\t说完等\(pad)秒\t删过 \(list.count)/\(n)\t\(list.joined(separator: " ； "))")
     }
 }
 print("淡色\t\(mode)\t\(cond)\t有字在屏上的时间里，带淡色字的占 \(Int(100 * draftTime / max(1, showTime)))%")

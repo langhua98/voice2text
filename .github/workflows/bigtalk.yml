@@ -28,9 +28,19 @@ jobs:
           T=VoiceRemote/TinyASR
           b() { swiftc -O -import-objc-header VoiceRemote/Sources/VoiceRemote-Bridging-Header.h -I $T/include VoiceRemote/Sources/TinyEngine.swift $1 -L $T/lib/linux -ltinyasr -lpthread -ldl -lm -o $2; }
           M="$T/zh.tzf $T/silero_vad.onnx"; C=${{ matrix.cond }}; O=$RUNNER_TEMP
+          case ${{ matrix.mode }} in short|stop)
+            python3 - <<'PY'
+          import re
+          p='VoiceRemote/Sources/TinyEngine.swift'; s=open(p,encoding='utf-8',newline='').read()
+          s,n=re.subn(r'part = TinyEngine|return Array\(ws\[\.\.<j\]\)|\? Array\(ws\[\.\.<k\]\) : ws',lambda m:{'p':'part = TinyEngine','r':'return logged(ws, j)','?':'? logged(ws, k) : ws'}[m[0][0]],s)
+          assert 'logged(ws, j)' in s and 'logged(ws, k)' in s
+          s=s.replace('    private func said(','    private func logged(_ ws: [Word], _ j: Int) -> [Word] { cutLog.append(ws[..<j].suffix(6).map(\\.text).joined() + "[" + ws[j...].map(\\.text).joined() + "]"); return Array(ws[..<j]) }\n    private func said(',1)
+          open(p,'w',encoding='utf-8',newline='').write(s)
+          PY
+          ;; esac
           case ${{ matrix.mode }} in
           short) b asr-short/main.swift s; ./s $M asr-short/w short $C
-            if [ $C = quiet ]; then mkdir q; sed 's/silence: 1, /silence: 1.2, /; s/let tiny = TinyEngine()/let tiny = TinyEngine(); tiny.beam = 4; tiny.settle = 0.9; tiny.tidy = true/' asr-test/main.swift > q/main.swift; b q/main.swift o; ./o $M asr-test/zh.wav | sed 's/^/自测 /'
+            if [ $C = quiet ]; then mkdir q; sed -i '1a var cutLog: [String] = []' asr-test/main.swift; sed 's/silence: 1, /silence: 1.2, /; s/let tiny = TinyEngine()/let tiny = TinyEngine(); tiny.beam = 4; tiny.settle = 0.9; tiny.tidy = true/' asr-test/main.swift > q/main.swift; b q/main.swift o; ./o $M asr-test/zh.wav | sed 's/^/自测 /'
               b asr-test/main.swift p; ./p $M asr-test/zh.wav | sed 's/^/语音输入自测 /'; fi ;;
           stop) b asr-short/main.swift s; for k in 0 1 2 3; do ./s $M $O/zh stop $C $k > $O/$k.txt & done; wait; cat $O/?.txt ;;
           long) mkdir q; sed 's/tiny.settle = rule == 4 ? 0.9 : 0/tiny.settle = 0.9; tiny.tidy = rule == 4/' asr-compare/main.swift > q/main.swift; b q/main.swift c
