@@ -29,7 +29,10 @@ final class Listener: ObservableObject {
     @Published var level: Double = 0
     var onSentence: ((String) -> Void)?
 
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?         // 每次开麦克风都换新的：旧的会记着以前的麦克风格式，声音进不来
+    private var watch: Timer?                  // 看着麦克风，没声音进来就重开
+    private var lastSound = Date()             // 上次收到声音的时间
+    private var retries = 0                    // 连着重开了几次
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(TinyEngine.sampleRate),
                                           channels: 1, interleaved: false)!
     private let queue = DispatchQueue(label: "tinyasr", qos: .userInitiated)   // 识别都在这里，不占主线程
@@ -40,7 +43,23 @@ final class Listener: ObservableObject {
         tiny.silence = 1.2
         tiny.onPartial = { [weak self] t in self?.deliver { $0.partial = t } }
         tiny.onFinal = { [weak self] t in self?.deliver { $0.partial = ""; $0.onSentence?(t) } }
-        queue.async { self.loadModel() }   // 打开 App 就先加载好，第一次说话不用等
+        queue.async { _ = self.loadModel() }   // 打开 App 就先加载好，第一次说话不用等
+
+        let nc = NotificationCenter.default
+        // 来电话、别的 App 抢了麦克风、切到后台：停下，已经说的字留着，按钮变回「开始说话」
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            self?.stop()
+        }
+        // 连上或断开耳机时系统会把麦克风停掉：重开，接着听（不能在通知里直接换掉它，会卡死，所以晚一步）
+        nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil) { [weak self] n in
+            let from = n.object as? AVAudioEngine
+            DispatchQueue.main.async {
+                guard let self, let e = self.engine, e === from, !e.isRunning else { return }
+                self.reopen()
+            }
+        }
     }
 
     func toggle() { running ? stop() : start() }
@@ -57,35 +76,20 @@ final class Listener: ObservableObject {
     }
 
     private func begin() {
-        let s = AVAudioSession.sharedInstance()
-        let input = engine.inputNode
-        do {
-            try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
-            try s.setActive(true, options: .notifyOthersOnDeactivation)
-            let inFormat = input.outputFormat(forBus: 0)
-            guard inFormat.sampleRate > 0, inFormat.channelCount > 0,
-                  let converter = AVAudioConverter(from: inFormat, to: outFormat) else {
-                error = "麦克风现在用不了，可能被别的 App 占着"
-                return
-            }
-            input.removeTap(onBus: 0)
-            input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buf, _ in
-                self?.convert(buf, with: converter)
-            }
-            engine.prepare()
-            try engine.start()
-        } catch {
-            input.removeTap(onBus: 0)
-            self.error = "麦克风打不开：\(error.localizedDescription)"
-            return
-        }
+        retries = 0
+        if let why = openMic() { error = why; return }
         running = true
         error = nil
         partial = ""
         UIApplication.shared.isIdleTimerDisabled = true
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, self.running, Date().timeIntervalSince(self.lastSound) > 2 else { return }
+            self.reopen()
+        }
+        RunLoop.main.add(t, forMode: .common)
+        watch = t
         queue.async {
-            self.loadModel()
-            if let why = self.tiny.begin() {
+            if let why = self.loadModel() ?? self.tiny.begin() {
                 DispatchQueue.main.async {
                     self.stop()
                     self.error = "识别没启动：" + why
@@ -96,13 +100,62 @@ final class Listener: ObservableObject {
         }
     }
 
+    /// 开麦克风。返回 nil 是成功，否则是原因。
+    /// 顺序不能乱：先告诉系统要录音，再去拿麦克风，不然可能拿到一个没声音的
+    private func openMic() -> String? {
+        let s = AVAudioSession.sharedInstance()
+        var why = "麦克风现在用不了，可能被别的 App 占着"
+        do {
+            try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers])
+            try s.setActive(true, options: .notifyOthersOnDeactivation)
+            let e = AVAudioEngine()
+            engine = e
+            let input = e.inputNode
+            let inFormat = input.outputFormat(forBus: 0)
+            if inFormat.sampleRate > 0, inFormat.channelCount > 0,
+               let converter = AVAudioConverter(from: inFormat, to: outFormat) {
+                input.installTap(onBus: 0, bufferSize: 4096, format: inFormat) { [weak self] buf, _ in
+                    self?.convert(buf, with: converter)
+                }
+                e.prepare()
+                try e.start()
+                lastSound = Date()
+                return nil
+            }
+        } catch {
+            why = "麦克风打不开：\(error.localizedDescription)"
+        }
+        closeMic()
+        try? s.setActive(false, options: .notifyOthersOnDeactivation)
+        return why
+    }
+
+    private func closeMic() {
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+        engine = nil
+    }
+
+    /// 正在听，可是没声音进来了：重开麦克风，正在说的这句不丢。连着三次都不行就停下，说清楚
+    private func reopen() {
+        guard running else { return }
+        retries += 1
+        closeMic()
+        let why: String? = retries > 3 ? "麦克风没有声音进来，点一下重新开始" : openMic()
+        if let why {
+            stop()
+            error = why
+        }
+    }
+
     /// 停止；正在说的这句收尾、交出去之后才返回（后面可能马上要念字）
     func stop() {
         guard running else { return }
         running = false
         level = 0
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
+        watch?.invalidate()
+        watch = nil
+        closeMic()
         queue.sync {
             self.listening = false
             self.tiny.finish()
@@ -113,18 +166,17 @@ final class Listener: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
-    /// 只在 queue 里
-    private func loadModel() {
-        guard !tiny.isLoaded else { return }
+    /// 只在 queue 里。返回 nil 是成功，否则是原因
+    private func loadModel() -> String? {
+        guard !tiny.isLoaded else { return nil }
         guard let m = Bundle.main.path(forResource: "zh", ofType: "tzf"),
               let v = Bundle.main.path(forResource: "silero_vad", ofType: "onnx") else {
-            NSLog("TinyASR：安装包里没有模型")
-            return
+            return "安装包里没有识别模型"
         }
         var cores: Int32 = 2               // 只用性能核：大小核混着用反而慢
         var size = MemoryLayout<Int32>.size
         if sysctlbyname("hw.perflevel0.physicalcpu", &cores, &size, nil, 0) != 0 { cores = 2 }
-        if let why = tiny.load(model: m, vad: v, threads: Int(min(4, cores))) { NSLog("TinyASR：%@", why) }
+        return tiny.load(model: m, vad: v, threads: Int(min(4, cores))).map { "模型加载失败，" + $0 }
     }
 
     // 结果按顺序交给主线程
@@ -160,7 +212,12 @@ final class Listener: ObservableObject {
         var acc: Float = 0
         for v in x { acc += v * v }
         let lv = min(1, Double((acc / Float(x.count)).squareRoot()) * 12)
-        DispatchQueue.main.async { if self.running { self.level = lv } }
+        DispatchQueue.main.async {
+            guard self.running else { return }
+            self.level = lv
+            self.lastSound = Date()
+            self.retries = 0
+        }
         queue.async {
             guard self.listening else { return }
             self.tiny.feed(x)
@@ -191,6 +248,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
         DispatchQueue.main.async {
+            guard !s.isSpeaking else { return }   // 后面还排着别的要念：全念完才接着听，不然会把自己念的听进去
             self.speaking = false
             self.onDone?()
         }
