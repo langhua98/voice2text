@@ -1,55 +1,38 @@
-# 「大字说话」：在云端 Mac 上编译，出未签名 IPA（自己用 Sideloadly 签名安装）
 name: 大字说话 编译
-
 on:
-  push:
-    branches: [main]
-    paths: ["ios/BigTalk/**", ".github/workflows/bigtalk.yml"]
   workflow_dispatch:
-
 permissions:
-  contents: write
-
+  contents: read
 jobs:
-  build:
-    runs-on: macos-15
+  t:
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        cond: [quiet, mid, far]
+        mode: [short, stop, long]
     steps:
       - uses: actions/checkout@v4
-
-      - name: 准备识别用的 TinyASR
-        run: bash ios/tinyasr.sh iphoneos
-
-      - name: 生成 Xcode 工程
-        working-directory: ios/BigTalk
+      - run: bash ios/tinyasr.sh linux
+      - name: 取公开录音
+        if: matrix.mode != 'short'
         run: |
-          brew install xcodegen
-          xcodegen generate
-
-      - name: 编译（不签名）
-        working-directory: ios/BigTalk
+          curl -fsSL --retry 5 -o $RUNNER_TEMP/v.parquet https://huggingface.co/datasets/google/fleurs/resolve/refs%2Fconvert%2Fparquet/cmn_hans_cn/validation/0000.parquet
+          python3 -m venv $RUNNER_TEMP/v && $RUNNER_TEMP/v/bin/pip -q install pyarrow soundfile numpy
+          $RUNNER_TEMP/v/bin/python ios/asr-compare/get.py $RUNNER_TEMP/v.parquet $RUNNER_TEMP/zh > /dev/null
+      - name: 测
+        working-directory: ios
         run: |
-          xcodebuild build -project BigTalk.xcodeproj -scheme BigTalk \
-            -configuration Release -destination 'generic/platform=iOS' \
-            -derivedDataPath $RUNNER_TEMP/dd \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            CURRENT_PROJECT_VERSION=${{ github.run_number }} | tail -n 60
-          exit ${PIPESTATUS[0]}
-
-      - name: 打包未签名 IPA
-        run: |
-          APP=$(find $RUNNER_TEMP/dd/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
-          test -n "$APP"
-          mkdir -p $RUNNER_TEMP/unsigned/Payload
-          cp -R "$APP" $RUNNER_TEMP/unsigned/Payload/
-          cd $RUNNER_TEMP/unsigned && zip -qry BigTalk-unsigned.ipa Payload
-
-      - name: 发到 Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG=bigtalk-${{ github.run_number }}
-          gh release create $TAG $RUNNER_TEMP/unsigned/BigTalk-unsigned.ipa \
-            --repo ${{ github.repository }} --target ${{ github.sha }} \
-            --title "大字说话 #${{ github.run_number }}" --notes "未签名 IPA，需要自己签名后安装" --latest=false
-          echo "直链: https://github.com/${{ github.repository }}/releases/download/$TAG/BigTalk-unsigned.ipa"
+          which swiftc || export PATH=$PATH:/usr/share/swift/usr/bin
+          T=VoiceRemote/TinyASR
+          b() { swiftc -O -import-objc-header VoiceRemote/Sources/VoiceRemote-Bridging-Header.h -I $T/include VoiceRemote/Sources/TinyEngine.swift $1 -L $T/lib/linux -ltinyasr -lpthread -ldl -lm -o $2; }
+          M="$T/zh.tzf $T/silero_vad.onnx"; C=${{ matrix.cond }}; O=$RUNNER_TEMP
+          case ${{ matrix.mode }} in
+          short) b asr-short/main.swift s; ./s $M asr-short/w short $C
+            if [ $C = quiet ]; then mkdir q; sed 's/silence: 1, /silence: 1.2, /; s/let tiny = TinyEngine()/let tiny = TinyEngine(); tiny.beam = 4; tiny.settle = 0.9; tiny.tidy = true/' asr-test/main.swift > q/main.swift; b q/main.swift o; ./o $M asr-test/zh.wav | sed 's/^/自测 /'
+              b asr-test/main.swift p; ./p $M asr-test/zh.wav | sed 's/^/语音输入自测 /'; fi ;;
+          stop) b asr-short/main.swift s; for k in 0 1 2 3; do ./s $M $O/zh stop $C $k > $O/$k.txt & done; wait; cat $O/?.txt ;;
+          long) mkdir q; sed 's/tiny.settle = rule == 4 ? 0.9 : 0/tiny.settle = 0.9; tiny.tidy = rule == 4/' asr-compare/main.swift > q/main.swift; b q/main.swift c
+            for h in 0 1; do for r in 0 4; do ./c $M $O/zh $C $h $r > $O/$h$r.txt & done; done; wait; cat $O/??.txt ;;
+          esac

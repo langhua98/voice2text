@@ -12,6 +12,7 @@ case "${1:-}" in
   iphoneos)        TARGET=aarch64-apple-ios;     export IPHONEOS_DEPLOYMENT_TARGET=16.2 ;;
   iphonesimulator) TARGET=aarch64-apple-ios-sim; export IPHONEOS_DEPLOYMENT_TARGET=16.2 ;;
   macosx)          TARGET=aarch64-apple-darwin ;;
+  linux)           TARGET=x86_64-unknown-linux-gnu ;;
   *) echo "用法：tinyasr.sh iphoneos|iphonesimulator|macosx"; exit 1 ;;
 esac
 
