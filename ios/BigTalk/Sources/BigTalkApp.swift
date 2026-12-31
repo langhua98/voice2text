@@ -41,6 +41,7 @@ final class Listener: ObservableObject {
 
     init() {
         tiny.silence = 1.2
+        tiny.settle = 0.9                  // 还在出字就不切：吵的时候一句话不会被切碎
         tiny.beam = 4                      // 用它最仔细的一档
         tiny.onPartial = { [weak self] t in self?.deliver { $0.partial = t } }
         tiny.onFinal = { [weak self] t in self?.deliver { $0.partial = ""; $0.onSentence?(t) } }

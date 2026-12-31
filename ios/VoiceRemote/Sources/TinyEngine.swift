@@ -10,6 +10,7 @@ final class TinyEngine {
     static let block = 1600                   // 一次喂 0.1 秒
 
     var silence = 1.0                         // 停顿多少秒算一句话说完
+    var settle = 0.0                          // 还要多少秒没出新字才切。周围吵时光听音量会以为没人说话，把一句切碎；0 = 只听音量
     var beam: UInt32 = 1                      // 重认整句时同时比较几种可能：1 最快，4 更仔细；下一段开始生效
     var context = "" {                        // 可能会说到的词，空格隔开（三个字以上的才算）：优先认成这些
         didSet {
@@ -31,6 +32,7 @@ final class TinyEngine {
     private var part = ""                     // 还会变的字
     private var settledAt: Double?            // 字全部定下来、后面没有新字的时刻（它判断这句话说完了）
     private var shown = ""
+    private var changedAt = 0.0               // 上次出新字的时刻
     private var hasText = false               // 这一段已经出过字了
 
     deinit {
@@ -89,7 +91,7 @@ final class TinyEngine {
         var err = [CChar](repeating: 0, count: 512)
         session = tinyasr_session_new(models, "zh-Hans", nil, beam, 0, &err, err.count)
         if !context.isEmpty { tinyasr_session_set_context(session, nil, context, nil, 0) }
-        length = 0; committed = ""; part = ""; shown = ""; settledAt = nil; hasText = false
+        length = 0; committed = ""; part = ""; shown = ""; settledAt = nil; hasText = false; changedAt = 0
         return session == nil ? (models == nil ? "识别模型没加载好" : String(cString: err)) : nil
     }
 
@@ -103,7 +105,7 @@ final class TinyEngine {
         // 刚出第一个字 = 刚开口：开口前安静了多久不算数，不然第一个字还没说全就被当成一句说完（会蹦出没说过的话）
         if has, !hasText { quiet = min(quiet, 0.2) }
         hasText = has
-        if has, quiet >= silence - 0.01 {
+        if has, quiet >= silence - 0.01, length - changedAt >= settle - 0.01 {
             nextSentence()                                     // 安静够久了
         } else if let at = settledAt, length - at >= max(0.3, silence - 0.5) {
             nextSentence()                                     // 环境吵、听不出安静：听它自己判断的
@@ -144,6 +146,7 @@ final class TinyEngine {
         let t = TinyEngine.trimDots(text)
         if t != shown, !t.isEmpty {
             shown = t
+            changedAt = length
             onPartial(t)
         }
     }
