@@ -25,6 +25,7 @@ struct Msg: Identifiable, Codable, Equatable {
 final class Listener: ObservableObject {
     @Published var running = false
     @Published var partial = ""
+    @Published var sure = 0            // partial 里前面几个字比较确定，后面的还会变，显示淡一点
     @Published var error: String?
     @Published var level: Double = 0
     var onSentence: ((String) -> Void)?
@@ -43,7 +44,8 @@ final class Listener: ObservableObject {
         tiny.silence = 1.2
         tiny.settle = 0.9                  // 还在出字就不切：吵的时候一句话不会被切碎
         tiny.beam = 4                      // 用它最仔细的一档
-        tiny.onPartial = { [weak self] t in self?.deliver { $0.partial = t } }
+        tiny.tidy = true                   // 说完以后凭空多出来的字删掉，句尾的逗号改成句号
+        tiny.onDraft = { [weak self] t, n in self?.deliver { $0.partial = t; $0.sure = n } }
         tiny.onFinal = { [weak self] t in self?.deliver { $0.partial = ""; $0.onSentence?(t) } }
         queue.async { _ = self.loadModel() }   // 打开 App 就先加载好，第一次说话不用等
 
@@ -360,9 +362,9 @@ struct ContentView: View {
                         row(m, last: last)
                     }
                     if !listener.partial.isEmpty {
-                        Text(listener.partial)
+                        (Text(String(listener.partial.prefix(listener.sure))).foregroundColor(liveColor)
+                            + Text(String(listener.partial.dropFirst(listener.sure))).foregroundColor(liveColor.opacity(0.5)))
                             .font(.system(size: size, weight: .bold))
-                            .foregroundStyle(liveColor)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .textSelection(.enabled)
                     }

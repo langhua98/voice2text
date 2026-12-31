@@ -18,7 +18,9 @@ final class TinyEngine {
             tinyasr_session_set_context(session, nil, context.isEmpty ? nil : context, nil, 0)
         }
     }
+    var tidy = false                          // 收拾句尾：说完以后凭空多出来的字删掉，最后的逗号改成句号
     var onPartial: (String) -> Void = { _ in }
+    var onDraft: ((String, Int) -> Void)?     // 正在说的这句，前面几个字已经比较确定（后面的还会变）
     var onFinal: (String) -> Void = { _ in }
 
     private var models: OpaquePointer?
@@ -31,7 +33,10 @@ final class TinyEngine {
     private var committed = ""                // 这句里已经定下来的字
     private var part = ""                     // 还会变的字
     private var settledAt: Double?            // 字全部定下来、后面没有新字的时刻（它判断这句话说完了）
+    private var sure = 0                      // 这句里前面几个字比较确定（整句重认过的）
     private var shown = ""
+    private var shownSure = 0
+    private var lastLoud = 0.0                // 这一段里最后一次有声音的时刻（比 quiet 严：稍微有点动静就算）
     private var changedAt = 0.0               // 上次出新字的时刻
     private var hasText = false               // 这一段已经出过字了
 
@@ -70,7 +75,7 @@ final class TinyEngine {
     func cancel() {
         tinyasr_session_free(session)
         session = nil
-        pending = []; committed = ""; part = ""; shown = ""
+        pending = []; committed = ""; part = ""; shown = ""; sure = 0; shownSure = 0
     }
 
     func feed(_ x: [Float]) {
@@ -91,14 +96,16 @@ final class TinyEngine {
         var err = [CChar](repeating: 0, count: 512)
         session = tinyasr_session_new(models, "zh-Hans", nil, beam, 0, &err, err.count)
         if !context.isEmpty { tinyasr_session_set_context(session, nil, context, nil, 0) }
-        length = 0; committed = ""; part = ""; shown = ""; settledAt = nil; hasText = false; changedAt = 0
+        length = 0; lastLoud = 0; committed = ""; part = ""; shown = ""; sure = 0; shownSure = 0; settledAt = nil; hasText = false; changedAt = 0
         return session == nil ? (models == nil ? "识别模型没加载好" : String(cString: err)) : nil
     }
 
     private func step(_ b: [Float]) {
         hist.append(b)
         if hist.count > 5 { hist.removeFirst() }
-        quiet = isLoud(b) ? 0 : quiet + 0.1
+        let loud = isLoud(b)
+        quiet = loud.voice ? 0 : quiet + 0.1
+        if loud.any { lastLoud = length + 0.1 }
         push(b)
 
         let has = !text.isEmpty
@@ -110,32 +117,34 @@ final class TinyEngine {
         } else if let at = settledAt, length - at >= max(0.3, silence - 0.5) {
             nextSentence()                                     // 环境吵、听不出安静：听它自己判断的
         } else if has, length > 30, quiet >= 0.3 {
-            nextSentence()                                     // 一口气说了很久：有个小停顿就先断开
+            nextSentence(ended: false)                         // 一口气说了很久：有个小停顿就先断开
         } else if length > 60 {
-            nextSentence()
+            nextSentence(ended: false)
         } else if !has, length > 20, quiet >= 0.5 {
             nextSentence()                                     // 一直没人说话：换一段，别越攒越多
         }
     }
 
-    /// 这句收尾，马上接着听下一句（补上最近 0.4 秒）
-    private func nextSentence() {
+    /// 这句收尾，马上接着听下一句（补上最近 0.4 秒）。ended = false：话没说完，只是太长先断开
+    private func nextSentence(ended: Bool = true) {
         let settled = !committed.isEmpty && part.isEmpty
-        let tail = Array(hist.suffix(4))
-        if settled { emitFinal() } else { closeSentence() }
+        let tail = Array(hist.suffix(4)), still = length - lastLoud
+        if settled { emitFinal(ended: ended) } else { closeSentence(ended: ended) }
         guard fresh() == nil else { return }
         // 刚收尾的那句最后还有字的话，补进去会重复认一遍：字都定下来了、或者真的安静过才补
         if settled || quiet >= 0.4 { for b in tail { push(b) } }
+        lastLoud = max(0, length - still)
     }
 
-    private func closeSentence() {
+    private func closeSentence(ended: Bool = true) {
         if let p = tinyasr_session_finish(session) { handle(p) }
-        emitFinal()
+        emitFinal(ended: ended)
     }
 
-    private func emitFinal() {
-        let t = TinyEngine.trimDots(text)
-        committed = ""; part = ""; shown = ""
+    private func emitFinal(ended: Bool) {
+        var t = TinyEngine.trimDots(text)
+        if tidy, ended { t = TinyEngine.period(t) }
+        committed = ""; part = ""; shown = ""; sure = 0; shownSure = 0
         if !t.isEmpty { onFinal(t) }
     }
 
@@ -144,28 +153,34 @@ final class TinyEngine {
         if let p = b.withUnsafeBufferPointer({ tinyasr_session_push(session, $0.baseAddress, $0.count) }) { handle(p) }
         if committed.isEmpty || !part.isEmpty { settledAt = nil } else if settledAt == nil { settledAt = length }
         let t = TinyEngine.trimDots(text)
-        if t != shown, !t.isEmpty {
+        let s = min(sure, t.count)
+        guard !t.isEmpty, t != shown || s != shownSure else { return }
+        shownSure = s
+        if t != shown {
             shown = t
             changedAt = length
             onPartial(t)
         }
+        onDraft?(t, s)
     }
 
-    /// 这 0.1 秒算不算有人在说话：比环境底噪响一截就算。底噪跟着环境走，小声说、手机拿远一点也听得见
-    private func isLoud(_ b: [Float]) -> Bool {
+    /// 这 0.1 秒有没有声音。voice = 算有人在说话：比环境底噪响一截。底噪跟着环境走，小声说、手机拿远一点也听得见
+    /// any = 比底噪响一点点就算：周围吵、听不准的时候宁可当成还有人在说，免得把真说的字删掉
+    private func isLoud(_ b: [Float]) -> (voice: Bool, any: Bool) {
         var acc: Float = 0
         for v in b { acc += v * v }
         let rms = (acc / Float(max(1, b.count))).squareRoot()
         levels.append(rms)
         if levels.count > 80 { levels.removeFirst() }
         let floor = levels.sorted()[levels.count / 10]
-        return rms > max(floor * 2.5, 0.0006)
+        return (rms > max(floor * 2.5, 0.0006), rms > max(floor * 1.5, 0.0004))
     }
 
     // MARK: 它吐出来的结果（JSON）
     private struct Word: Decodable {
         let text: String
         let join: Bool?        // true = 和前面的字之间不加空格（中文）
+        let start: Double?     // 从这一段开头算起第几秒说的
     }
     private struct Event: Decodable {
         let type: String
@@ -180,15 +195,34 @@ final class TinyEngine {
         for e in ev {
             switch e.type {
             case "commit":
-                let w = e.words ?? []
-                committed = TinyEngine.join(w, after: committed)
+                committed = TinyEngine.join(said(e.words ?? []), after: committed)
                 part = ""
+                sure = committed.count
             case "partial":
-                part = TinyEngine.join((e.open ?? []) + (e.tail ?? []), after: committed, onlyNew: true)
+                let open = said(e.open ?? [])
+                part = TinyEngine.join(open + said(e.tail ?? []), after: committed, onlyNew: true)
+                sure = TinyEngine.join(open, after: committed).count
             default:
                 break
             }
         }
+    }
+
+    /// 去掉句尾没人说过的字。短话后面安静时，这个模型会在录音的最末尾多编几个字（“好”变成“好，好”），
+    /// 它给每个字都标了时间：那时早就没声音了，就不是说的。真说的字最晚也在声音停下之前（量过）
+    private func said(_ ws: [Word]) -> [Word] {
+        let still = length - lastLoud
+        guard tidy, still >= 0.3 - 0.01 else { return ws }
+        let end = length - (still >= 0.5 - 0.01 ? 0.5 : 0.4)
+        var w = ws
+        while let s = w.last?.start, s >= end { w.removeLast() }
+        return w
+    }
+
+    /// 一句说完了，最后却是逗号：换成句号
+    private static func period(_ s: String) -> String {
+        guard let c = s.last, "，、；：,;:".contains(c) else { return s }
+        return String(s.dropLast()) + (c.isASCII ? "." : "。")
     }
 
     /// 把词拼成一句：中文不加空格，英文单词之间加
