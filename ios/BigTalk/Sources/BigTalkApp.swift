@@ -278,6 +278,32 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 }
 
 // MARK: - 界面
+/// 颜色：白 = 你说的，黄 = 对方打的，浅蓝 = 正在说的
+private enum Ink {
+    static let back = LinearGradient(colors: [Color(red: 0.05, green: 0.08, blue: 0.15), .black], startPoint: .top, endPoint: .center)
+    static let panel = Color.white.opacity(0.11)
+    static let speech = Color.white
+    static let typed = Color(red: 1, green: 0.83, blue: 0.36)
+    static let live = Color(red: 0.45, green: 0.75, blue: 1)
+    static let go = LinearGradient(colors: [Color(red: 0.27, green: 0.54, blue: 1), Color(red: 0.15, green: 0.38, blue: 0.90)], startPoint: .top, endPoint: .bottom)
+    static let stop = LinearGradient(colors: [Color(red: 0.96, green: 0.35, blue: 0.33), Color(red: 0.82, green: 0.20, blue: 0.22)], startPoint: .top, endPoint: .bottom)
+}
+
+/// 跟着说话声跳的几根竖条
+private struct LevelBars: View {
+    var level: Double
+    private let weight = [0.55, 0.85, 1, 0.75, 0.5]
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<5, id: \.self) { i in
+                Capsule().frame(width: 5, height: 8 + 28 * min(1, level * 1.4) * weight[i])
+            }
+        }
+        .frame(width: 44, height: 38)
+        .animation(.easeOut(duration: 0.12), value: level)
+    }
+}
+
 struct ContentView: View {
     @StateObject private var listener = Listener()
     @StateObject private var speaker = Speaker()
@@ -290,25 +316,30 @@ struct ContentView: View {
     @State private var confirmClear = false
     @State private var resumeAfterSpeak = false
     @FocusState private var typing: Bool
+    @Environment(\.verticalSizeClass) private var vSize
 
-    private let speechColor = Color.white
-    private let typedColor = Color(red: 1, green: 0.84, blue: 0.3)
-    private let liveColor = Color(red: 0.45, green: 0.75, blue: 1)
+    private var wide: Bool { vSize == .compact }          // 手机横着拿：高度不够，下面两样排成一行，多留地方给字
+    private var empty: Bool { msgs.isEmpty && listener.partial.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
             topBar
             conversation
+                .overlay { if empty { welcome } }
                 .rotationEffect(.degrees(flipped ? 180 : 0))
                 .animation(.easeInOut(duration: 0.3), value: flipped)
-            if let e = listener.error {
-                Text(e).font(.system(size: 17, weight: .medium)).foregroundStyle(.orange)
-                    .padding(.horizontal, 16).padding(.vertical, 6)
+                .mask(fade)
+            if let e = listener.error { errorBar(e) }
+            let bottom = wide ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 10)) : AnyLayout(VStackLayout(spacing: 10))
+            bottom {
+                inputBar
+                micButton.frame(maxWidth: wide ? 250 : .infinity)
             }
-            inputBar
-            micButton
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(Ink.back.ignoresSafeArea())
         .onAppear {
             msgs = (try? JSONDecoder().decode([Msg].self, from: Data(stored.utf8))) ?? []
             listener.onSentence = { t in add(Msg(text: t, typed: false)) }
@@ -323,76 +354,143 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 上面一排
     private var topBar: some View {
         HStack(spacing: 10) {
-            barButton("textformat.size.smaller", "字小一点") { size = max(24, size - 6) }
-            barButton("textformat.size.larger", "字大一点") { size = min(110, size + 6) }
+            HStack(spacing: 0) {
+                sizeButton("字小一点", 17, off: size <= 24) { size = max(24, size - 6) }
+                Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 22)
+                sizeButton("字大一点", 27, off: size >= 110) { size = min(110, size + 6) }
+            }
+            .background(Capsule().fill(Ink.panel))
             Spacer()
-            barButton(flipped ? "arrow.uturn.backward" : "arrow.up.arrow.down", flipped ? "转回来" : "转给对方") { flipped.toggle() }
-            barButton(speakTyped ? "speaker.wave.2.fill" : "speaker.slash.fill", speakTyped ? "念出打的字" : "不念") { speakTyped.toggle() }
-            barButton("trash", "清空") { confirmClear = true }
+            Button { flipped.toggle() } label: {
+                Label(flipped ? "转回来" : "转给对方", systemImage: flipped ? "arrow.uturn.backward" : "arrow.up.arrow.down")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(flipped ? Color.black : Color.white)
+                    .padding(.horizontal, 16)
+                    .frame(height: 46)
+                    .background(Capsule().fill(flipped ? Color.white : Ink.panel))
+            }
+            Menu {
+                Toggle(isOn: $speakTyped) { Label("念出对方打的字", systemImage: "speaker.wave.2") }
+                Button(role: .destructive) { confirmClear = true } label: { Label("清空对话", systemImage: "trash") }
+                    .disabled(msgs.isEmpty)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 46, height: 46)
+                    .background(Circle().fill(Ink.panel))
+            }
+            .accessibilityLabel("更多")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
     }
 
-    private func barButton(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
+    private func sizeButton(_ label: String, _ font: CGFloat, off: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 46, height: 46)
-                .background(Circle().fill(Color.white.opacity(0.12)))
+            Text("字")
+                .font(.system(size: font, weight: .bold))
+                .foregroundStyle(.white.opacity(off ? 0.3 : 1))
+                .frame(width: 56, height: 46)
+                .contentShape(Rectangle())
         }
+        .disabled(off)
         .accessibilityLabel(label)
+    }
+
+    // MARK: 大字
+    /// 上下两头淡出，字滚到边上不会被硬切一刀
+    private var fade: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 14)
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 14)
+        }
     }
 
     private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: size * 0.45) {
-                    if msgs.isEmpty && listener.partial.isEmpty {
-                        Text("点下面的麦克风说话，\n说的话会用大字显示在这里。\n\n对方可以在输入框打字回你。")
-                            .font(.system(size: 26, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.45))
-                            .padding(.top, 40)
-                    }
+                LazyVStack(alignment: .leading, spacing: size * 0.4) {
                     ForEach(Array(msgs.enumerated()), id: \.element.id) { i, m in
                         let last = i == msgs.count - 1 && listener.partial.isEmpty
                         row(m, last: last)
                     }
                     if !listener.partial.isEmpty {
-                        (Text(String(listener.partial.prefix(listener.sure))).foregroundColor(liveColor)
-                            + Text(String(listener.partial.dropFirst(listener.sure))).foregroundColor(liveColor.opacity(0.5)))
+                        (Text(String(listener.partial.prefix(listener.sure))).foregroundColor(Ink.live)
+                            + Text(String(listener.partial.dropFirst(listener.sure))).foregroundColor(Ink.live.opacity(0.5)))
                             .font(.system(size: size, weight: .bold))
+                            .lineSpacing(size * 0.1)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 4)
                             .textSelection(.enabled)
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 14)
             }
             .onChange(of: msgs.count) { _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             .onChange(of: listener.partial) { _ in proxy.scrollTo("end", anchor: .bottom) }
             .onChange(of: size) { _ in proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: typing) { _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }
     }
 
-    /// 最新一句最大最亮；旧的小一点、暗一点
+    /// 还没有对话时：告诉两个人怎么用
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            Text(listener.running ? "正在听，请说话" : "说话，变成大字")
+                .font(.system(size: 36, weight: .heavy))
+                .foregroundStyle(listener.running ? Ink.live : .white)
+            if !wide {
+                hint("mic.fill", Ink.live, "点下面的蓝按钮说话，字会显示在这里")
+                hint("keyboard", Ink.typed, "对方在输入框打字回你，手机会念出来")
+                hint("arrow.up.arrow.down", .white, "点「转给对方」，字倒过来给对面的人看")
+            }
+        }
+        .padding(.horizontal, 26)
+        .frame(maxWidth: 520, alignment: .leading)
+        .allowsHitTesting(false)
+    }
+
+    private func hint(_ icon: String, _ color: Color, _ text: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 46, height: 46)
+                .background(Circle().fill(color.opacity(0.15)))
+            Text(text)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.white.opacity(0.75))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 最新一句最大最亮；旧的小一点、暗一点。对方打的字放在黄底的框里，一眼分得清是谁的话
     private func row(_ m: Msg, last: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 6) {
             if m.typed {
                 Label("对方打字", systemImage: "keyboard")
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(typedColor.opacity(0.8))
+                    .foregroundStyle(Ink.typed.opacity(last ? 0.9 : 0.6))
             }
             Text(m.text)
                 .font(.system(size: last ? size : size * 0.72, weight: last ? .bold : .semibold))
-                .foregroundStyle((m.typed ? typedColor : speechColor).opacity(last ? 1 : 0.6))
+                .lineSpacing((last ? size : size * 0.72) * 0.1)
+                .foregroundStyle((m.typed ? Ink.typed : Ink.speech).opacity(last ? 1 : 0.6))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
+        }
+        .padding(.horizontal, m.typed ? 16 : 4)
+        .padding(.vertical, m.typed ? 14 : 0)
+        .background {
+            if m.typed { RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Ink.typed.opacity(last ? 0.15 : 0.08)) }
         }
         .contextMenu {
             Button { UIPasteboard.general.string = m.text } label: { Label("复制", systemImage: "doc.on.doc") }
@@ -401,25 +499,42 @@ struct ContentView: View {
         }
     }
 
+    // MARK: 下面
+    private func errorBar(_ e: String) -> some View {
+        Label(e, systemImage: "exclamationmark.triangle.fill")
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(.orange)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.orange.opacity(0.15)))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 4)
+    }
+
     private var inputBar: some View {
-        HStack(spacing: 10) {
-            TextField("对方在这里打字…", text: $input, axis: .vertical)
+        HStack(alignment: .bottom, spacing: 10) {
+            TextField("", text: $input, prompt: Text("对方在这里打字…").foregroundColor(.white.opacity(0.45)), axis: .vertical)
                 .font(.system(size: 24, weight: .medium))
                 .foregroundStyle(.white)
+                .tint(Ink.typed)
                 .lineLimit(1...4)
                 .focused($typing)
                 .submitLabel(.send)
                 .onSubmit(sendTyped)
-                .padding(.horizontal, 16)
+                .onChange(of: input) { t in if t.hasSuffix("\n") { sendTyped() } }     // 多行输入框里按「发送」只会换行，所以自己发
+                .padding(.horizontal, 18)
                 .padding(.vertical, 12)
-                .background(RoundedRectangle(cornerRadius: 16).fill(Color.white.opacity(0.1)))
+                .frame(minHeight: 56)
+                .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(Ink.panel))
+                .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Ink.typed.opacity(typing ? 0.7 : 0), lineWidth: 2))
             if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button(action: sendTyped) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 24, weight: .bold))
                         .foregroundStyle(.black)
                         .frame(width: 56, height: 56)
-                        .background(Circle().fill(typedColor))
+                        .background(Circle().fill(Ink.typed))
                 }
                 .accessibilityLabel("显示出来")
             } else if typing {
@@ -428,45 +543,42 @@ struct ContentView: View {
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.white)
                         .frame(width: 56, height: 56)
-                        .background(Circle().fill(Color.white.opacity(0.12)))
+                        .background(Circle().fill(Ink.panel))
                 }
                 .accessibilityLabel("收起键盘")
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
     }
 
     private var micButton: some View {
-        Button {
+        let small = typing || wide
+        return Button {
             typing = false
             listener.error = nil
             listener.toggle()
         } label: {
-            HStack(spacing: 14) {
-                ZStack {
-                    if listener.running {
-                        Circle().fill(Color.white.opacity(0.25))
-                            .frame(width: 44 + 26 * listener.level, height: 44 + 26 * listener.level)
-                            .animation(.easeOut(duration: 0.1), value: listener.level)
-                    }
-                    Image(systemName: listener.running ? "stop.fill" : "mic.fill")
-                        .font(.system(size: 30, weight: .bold))
+            HStack(spacing: 12) {
+                if listener.running {
+                    LevelBars(level: listener.level)
+                } else {
+                    Image(systemName: speaker.speaking ? "speaker.wave.2.fill" : "mic.fill")
+                        .font(.system(size: small ? 24 : 30, weight: .bold))
+                        .frame(width: 44)
                 }
-                .frame(width: 70, height: 56)
-                Text(listener.running ? "正在听… 点一下停" : speaker.speaking ? "正在念…" : "点一下开始说话")
-                    .font(.system(size: 26, weight: .bold))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(listener.running ? "正在听" : speaker.speaking ? "正在念" : "点一下说话")
+                        .font(.system(size: small ? 21 : 26, weight: .bold))
+                    if listener.running && !small {
+                        Text("点一下停").font(.system(size: 15, weight: .medium)).opacity(0.85)
+                    }
+                }
             }
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .frame(height: typing ? 64 : 96)
-            .background(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(listener.running ? Color(red: 0.9, green: 0.22, blue: 0.2) : Color(red: 0.2, green: 0.45, blue: 0.95))
-            )
+            .frame(height: small ? 56 : 84)
+            .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(listener.running ? Ink.stop : Ink.go))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .animation(.easeInOut(duration: 0.2), value: listener.running)
         .accessibilityLabel(listener.running ? "停止说话" : "开始说话")
     }
 
